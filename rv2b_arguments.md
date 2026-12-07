@@ -32,7 +32,7 @@
 | --fix_w | | | Constrains argument of periastron to given radian value. | | |
 |--min_w | | | Set minimum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored.|
 |--max_w | | | Set maximum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored. |
-| --fix_M0 | | | Constrains mean_anomaly at reference time given radian value. | | |
+| --fix_M0 | | | Constrains mean anomaly at reference time given radian value. | | |
 |--min_M0 | | | Set minimum mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
 |--max_M0 | | | Set maximum mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
 | --generalized_lomb_scargle_minimum_observations | --gls_min_obs | | Minimum number of observations needed to run periodogram. | 4 |
