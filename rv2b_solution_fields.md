@@ -44,7 +44,7 @@
 | w_std | Standard deviation of the argument of periastron posterior. |
 | w_l | Lower bound for argument of periastron posterior confidence level. |
 | w_u | Upper bound for argument of periastron posterior confidence level. |
-| M0 | Best-fit periastron phase. |
+| M0 | Best-fit mean anomaly at reference time. |
 | M0_err | Hessian uncertainty for mean anomaly at reference time. |
 | M0_mean | Mean of mean anomaly at reference time posterior. |
 | M0_std | Standard deviation of mean anomaly at reference time posterior. |
