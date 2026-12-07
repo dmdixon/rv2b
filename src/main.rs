@@ -4,9 +4,12 @@
 //Rust crates (libraries) used in code.
 use clap::{Command, Arg, ArgGroup, ArgMatches, value_parser};
 use std::f64::consts::{PI, E};
-use rand::Rng;
+use std::process;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use rand::seq::SliceRandom;
 use rand_distr::{Normal, Distribution};
+use statrs::function::gamma::ln_gamma;
 use ndarray::prelude::*;
 use csv::ReaderBuilder;
 use std::io::{Write,BufRead,BufReader};
@@ -53,7 +56,6 @@ fn gls(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, pmin: f64, pm
         C2 = 0.0;
         for j in 0..time.len() {
             w = weights[j];
-            w *= w;
             wsum += w;
 
             omega_t = omega[i] * time[j];
@@ -89,7 +91,6 @@ fn gls(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, pmin: f64, pm
 
         for j in 0..time.len() {
             w = weights[j];
-            w *= w;
 
             omega_t = omega[i] * (time[j] - tau);
             sin_omega_t = omega_t.sin();
@@ -127,6 +128,36 @@ fn gls(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, pmin: f64, pm
     }
     (omega/(2.0*PI),lsp)
 }
+
+//Harmonic initialization for good GLS Periods.
+fn harmonic_fit_init(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, p: f64, tref: f64) -> Option<(f64, f64, f64, f64)> {
+    let n_obs = time.len();
+    if n_obs <= 5 { return None; }
+    let rows: Vec<nalgebra::SVector<f64,5>> = time.iter().map(|t| {
+        let x = 2.0*PI*(t - tref)/p;
+        nalgebra::SVector::<f64,5>::from([x.cos(), x.sin(), (2.0*x).cos(), (2.0*x).sin(), 1.0])
+    }).collect();
+    let mut a = nalgebra::SMatrix::<f64,5,5>::zeros();
+    let mut b = nalgebra::SVector::<f64,5>::zeros();
+    for i in 0..n_obs {
+        a += weights[i] * rows[i] * rows[i].transpose();
+        b += weights[i] * rv[i] * rows[i];
+    }
+    let lu = a.lu();
+    let c = lu.solve(&b)?;
+
+    let chi2: f64 = (0..n_obs).map(|i| weights[i] * (rv[i] - rows[i].dot(&c)).powi(2)).sum();
+    let cov = lu.try_inverse()? * (chi2 / ((n_obs - 5) as f64));
+    let (a1, phi1) = (c[0].hypot(c[1]), c[1].atan2(c[0]));
+    let (a2, phi2) = (c[2].hypot(c[3]), c[3].atan2(c[2]));
+    if !(a1 > 0.0) || !(a2 > 0.0) { return None; }
+    let e = a2/a1;
+    let grad = nalgebra::SVector::<f64,4>::from([-e*c[0]/(a1*a1), -e*c[1]/(a1*a1), c[2]/(a1*a2), c[3]/(a1*a2)]);
+    let sigma_e = (grad.transpose() * cov.fixed_view::<4,4>(0,0) * grad)[(0,0)].sqrt();
+    if !e.is_finite() || !sigma_e.is_finite() { return None; }
+    Some((e, sigma_e, wrap_angle(phi2 - 2.0*phi1), wrap_angle(phi1 - phi2)))
+}
+
 
 //Function for estimating pseudo_nyquist_period via Greatest Common Divisor [Eyer and Bartholdi (1999): https://ui.adsabs.harvard.edu/abs/1999A&AS..135....1E].
 fn pseudo_nyquist_period(time: &Array1<f64>, expt: f64, decimals: usize) -> f64 {
@@ -191,7 +222,7 @@ fn derive_bounds(time: &Array1<f64>, cli: &ArgMatches) -> ([(f64,f64);4],f64) {
     let (mut wmin, mut wmax): (f64,f64) = (0.0, 2.0*PI);
     let (mut m0min, mut m0max): (f64,f64) = (0.0, 2.0*PI);
 
-    let ps_nyq_per: f64 = round_f64(pseudo_nyquist_period(time,expt_min/time_coeff,decimals as usize), decimals);
+    let ps_nyq_per: f64 = pseudo_nyquist_period(time,expt_min/time_coeff,decimals as usize);
 
     if cli.contains_id("fix_P") {
         let pfix: f64 = cli.get_one::<f64>("fix_P").unwrap().to_owned();
@@ -225,7 +256,7 @@ fn derive_bounds(time: &Array1<f64>, cli: &ArgMatches) -> ([(f64,f64);4],f64) {
         (emin, emax) = (efix-precision,efix+precision);
     }
 
-    else if cli.contains_id("min_e") || cli.contains_id("maxe") {
+    else if cli.contains_id("min_e") || cli.contains_id("max_e") {
         if cli.contains_id("min_e") {
             emin = cli.get_one::<f64>("min_e").unwrap().to_owned();
         }
@@ -256,7 +287,7 @@ fn derive_bounds(time: &Array1<f64>, cli: &ArgMatches) -> ([(f64,f64);4],f64) {
     }
 
     else if cli.contains_id("min_M0") || cli.contains_id("max_M0") {
-        if cli.contains_id("minM0") {
+        if cli.contains_id("min_M0") {
             m0min = cli.get_one::<f64>("min_M0").unwrap().to_owned();
         }
 
@@ -376,7 +407,7 @@ fn bounds_check_bool(sample_param: [f64;4], bounds: [(f64,f64);4]) -> bool {
 }
 
 //Genetic Algorithm function used for selecting parents to propogate to new generations.
-fn roulette_selection(scores: &Array1<f64>, elite_frac: f64) -> Vec<usize> {
+fn roulette_selection(scores: &Array1<f64>, elite_frac: f64, rng: &mut StdRng) -> Vec<usize> {
     let population: usize = scores.len();
     let elites: usize = (elite_frac * (population as f64)).round() as usize; 
 
@@ -392,9 +423,9 @@ fn roulette_selection(scores: &Array1<f64>, elite_frac: f64) -> Vec<usize> {
     let mut elite_score: f64 = f64::INFINITY;
 
     for n in 0..population {
-        if scores[population - n - 1] < elite_score {
+        if scores[sort_indices[population - n - 1]] < elite_score {
             choice_indices[elite_count] = sort_indices[population - n - 1];
-            elite_score = scores[population - n - 1];
+            elite_score = scores[sort_indices[population - n - 1]];
             elite_count += 1;
             if elite_count == elites {
                 break
@@ -409,7 +440,6 @@ fn roulette_selection(scores: &Array1<f64>, elite_frac: f64) -> Vec<usize> {
 
     roulette_probs /= roulette_probs[population - 1];
 
-    let mut rng = rand::thread_rng();
     let mut arrow: f64;
     let mut choice: usize;
     for n in elite_count..population {
@@ -424,12 +454,10 @@ fn roulette_selection(scores: &Array1<f64>, elite_frac: f64) -> Vec<usize> {
 }
 
 //Function used to initialize first Genetic Algorithm generation. 
-fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds: [(f64,f64);4], population: usize, gls_min_obs: usize, name: String, export_ls: bool, cli: &ArgMatches) -> (Array1<[f64;4]>, f64, f64, f64) {
+fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds: [(f64,f64);4], population: usize, gls_min_obs: usize, name: String, export_ls: bool, rng: &mut StdRng, cli: &ArgMatches) -> (Array1<[f64;4]>, f64, f64, f64) {
     let gls_nfreqs = cli.get_one::<usize>("generalized_lomb_scargle_frequencies").unwrap().to_owned();
     let gls_trust_power = cli.get_one::<f64>("generalized_lomb_scargle_trust_power").unwrap().to_owned();
     let gls_trust_logfap = cli.get_one::<f64>("generalized_lomb_scargle_trust_logfap").unwrap().to_owned();
-    let gls_trust_p_frac = cli.get_one::<f64>("generalized_lomb_scargle_trust_period_fraction").unwrap().to_owned();
-    let decimals: f64 = cli.get_one::<usize>("decimals").unwrap().to_owned() as f64;
     let output_directory: String = cli.get_one::<String>("output_directory").unwrap().to_owned();
 
     let mut gls_period: f64 = f64::NAN;
@@ -443,6 +471,7 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
     let (m0min, m0max): (f64, f64) = bounds[3];
 
     let tlen = time.len() as f64;
+    let bline = time[time.len()-1] - time[0];
 
     if (time.len() >= gls_min_obs) &&  !cli.contains_id("fix_P") {
         let (gls_freqs, gls_powers): (Array1<f64>, Array1<f64>) = gls(time,rv,weights,pmin,pmax,gls_nfreqs);
@@ -475,15 +504,27 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
         let index = indices[gls_nfreqs-1];
         let gls_freq = gls_freqs[index];
 
-        gls_period= round_f64(1.0/gls_freq, decimals);
-        gls_power = round_f64(gls_powers[index], decimals);
-        let gls_fap = 1.0 - (1.0 - (1.0 - gls_power).powf((tlen - 4.0)/2.0)) * (-gls_freq*(4.0*PI*time.var(0.0)).sqrt()*(1.0-gls_power).powf((tlen-5.0)/2.0)*gls_power.sqrt()).exp();
-        if gls_fap < f64::EPSILON {
-            gls_logfap = round_f64((f64::EPSILON).log10(),decimals);
+        gls_period= 1.0/gls_freq;
+        gls_power = gls_powers[index];
+        
+        let fmax = 1.0 / pmin;
+        let tw = (weights * time).sum() / weights.sum();
+        let dt_w = (weights * &time.mapv(|t| (t - tw).powi(2))).sum() / weights.sum();
+        let nh = tlen - 1.0;
+        let nk = tlen - 3.0;
+        let w_eff = fmax * (4.0 * PI * dt_w).sqrt();
+        let gamma = (2.0 / nh).sqrt() * (ln_gamma(nh / 2.0) - ln_gamma((nh - 1.0) / 2.0)).exp();
+        let ln_fap_s = 0.5 * nk * (-gls_power).ln_1p();
+        let ln_tau = gamma.ln() + w_eff.ln() + 0.5 * (nk - 1.0) * (-gls_power).ln_1p() + (0.5 * nh * gls_power).sqrt().ln();
+        let tau = ln_tau.exp();
+        let gls_fap = -(-tau).exp_m1() + ln_fap_s.exp() * (-tau).exp();
+        
+        if gls_fap > 1e-300 {
+            gls_logfap = gls_fap.log10();
         }
-
         else {
-            gls_logfap = round_f64(gls_fap.log10(), decimals);
+            let (a, b) = (ln_fap_s.max(ln_tau), ln_fap_s.min(ln_tau));
+            gls_logfap = (a + (b - a).exp().ln_1p()) / std::f64::consts::LN_10;
         }
 
         let mut a: f64;
@@ -512,7 +553,6 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
 
     }
 
-    let mut rng = rand::thread_rng();
     let mut params_array: Array1<[f64;4]> = Array1::from_elem(population, [0.0;4]);
     
     let mut p_array: Array1<f64> = Array1::zeros(population);
@@ -538,36 +578,53 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
             if n == p_remainder {
                 p_size -= 1;
             }
-            p_space_element = Array1::linspace(init_periods[n] * (1.0 - gls_trust_p_frac), init_periods[n] * (1.0 + gls_trust_p_frac), p_size);
+            let mut p_search: f64 = 10.0*init_periods[n].powf(2.0)/bline;
+            if p_search > 0.50 * init_periods[n] {
+                p_search = 0.50 * init_periods[n]; 
+            }
+            p_space_element = Array1::linspace(init_periods[n] - p_search, init_periods[n] + p_search, p_size);
             p_space.push(p_space_element);
         }
 
         let p_space_flat: Vec<f64> = p_space.into_iter().flatten().collect();
 
         for index in 0..population {
-            p_array[index] = round_f64(p_space_flat[index], decimals);
-            e_array[index] = round_f64(rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin), decimals);
-            w_array[index] = round_f64(rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin), decimals);
-            m0_array[index] = round_f64(rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min), decimals);
+            p_array[index] = p_space_flat[index];
+            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
+            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
+            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
 
         }
     }
 
     else {
         for index in 0..population {
-            p_array[index] = round_f64(10.0_f64.powf(rng.gen_range(((pmax.log10() - pmin.log10())/(population as f64)*(index as f64))..((pmax.log10() - pmin.log10())/(population as f64)*((index+1) as f64)))+pmin.log10()), decimals);
-            e_array[index] = round_f64(rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin), decimals);
-            w_array[index] = round_f64(rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin), decimals);
-            m0_array[index] = round_f64(rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min), decimals);
+            p_array[index] = 10.0_f64.powf(rng.gen_range(((pmax.log10() - pmin.log10())/(population as f64)*(index as f64))..((pmax.log10() - pmin.log10())/(population as f64)*((index+1) as f64)))+pmin.log10());
+            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
+            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
+            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
         }
     }
 
-    p_array.as_slice_mut().unwrap().shuffle(&mut rng);
-    e_array.as_slice_mut().unwrap().shuffle(&mut rng);
-    w_array.as_slice_mut().unwrap().shuffle(&mut rng);
-    m0_array.as_slice_mut().unwrap().shuffle(&mut rng);
+    p_array.as_slice_mut().unwrap().shuffle(rng);
+    e_array.as_slice_mut().unwrap().shuffle(rng);
+    w_array.as_slice_mut().unwrap().shuffle(rng);
+    m0_array.as_slice_mut().unwrap().shuffle(rng);
+
+    let gls_init = time.len() >= gls_min_obs && gls_power >= gls_trust_power && gls_logfap <= gls_trust_logfap && (time[time.len()-1] - time[0]) >= 1.25*gls_period;
+    let tref: f64 = (weights*time).sum()/weights.sum();
 
     for index in 0..population {
+        if gls_init {
+            if let Some((e_fit, e_sigma, w_fit, m0_fit)) = harmonic_fit_init(time, rv, weights, p_array[index], tref) {
+                w_array[index] = w_fit;
+                m0_array[index] = m0_fit;
+                if e_fit < emax {
+                    let e_draw: f64 = (e_fit + e_sigma * rng.sample::<f64,_>(rand_distr::StandardNormal)).abs();
+                    e_array[index] = e_draw.clamp(emin, emax);
+                }
+            }
+        }
         params_array[index] = [p_array[index], e_array[index], w_array[index], m0_array[index]];
     }
 
@@ -609,11 +666,11 @@ fn convert_mean_anomaly_to_eccentric_anomaly(mean_anomaly: f64, e: f64, toleranc
 }
 
 //Weighted simple linear regression function.
-fn lin_params(x: &Array1<f64>, y: &Array1<f64>, w: &Array1<f64>, decimals: f64) -> [f64;2] {
+fn lin_params(x: &Array1<f64>, y: &Array1<f64>, w: &Array1<f64>) -> [f64;2] {
     let xw: f64 = (w*x).sum()/w.sum();
     let yw: f64 = (w*y).sum()/w.sum();
-    let m: f64 = round_f64((w*(x-xw)*(y-yw)).sum()/(w*(x-xw).powf(2.0)).sum(), decimals);
-    let b: f64 = round_f64(yw-m*xw, decimals);
+    let m: f64 = (w*(x-xw)*(y-yw)).sum()/(w*(x-xw).powf(2.0)).sum();
+    let b: f64 = yw-m*xw;
     [m,b]
 }
 
@@ -630,8 +687,7 @@ fn twin_params(param1: [f64;4], param2: [f64;4], decimal_precision: f64) -> bool
 //Evolution function for propogating Genetic Algorithm generations.
 //Self-adaptive simulated binary crossover (SBX) Genetic Algorithm used for global convergence of continuous parameters without encoding [Deb & Kumar (2007): https://www.researchgate.net/publication/220742263_Self-adaptive_simulated_binary_crossover_for_real-parameter_optimization and Deb & Kumar (1995): https://www.complex-systems.com/abstracts/v09_i06_a01/].
 //Customized mutation schema that is bounded by fill distance [R/N*(1/n)] and has 100% mutation rate for twins & near-parabolic (e > 0.9) orbits.
-fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, params_array: &mut Array1<[f64;4]>, roulette_indices: &[usize], scores_array: &Array1<f64>, population:usize, sbx_distr_indices: &mut Array1<f64>, min_sbx_distr_index: f64, max_sbx_distr_index: f64, sbx_self_adap_fact: f64, mut_prob: f64, tolerance: f64, decimals: f64, halleys_max_iter: usize, bounds: [(f64,f64);4]) {
-    let mut rng = rand::thread_rng();
+fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, params_array: &mut Array1<[f64;4]>, rng: &mut StdRng, roulette_indices: &[usize], scores_array: &Array1<f64>, population:usize, sbx_distr_indices: &mut Array1<f64>, min_sbx_distr_index: f64, max_sbx_distr_index: f64, sbx_self_adap_fact: f64, mut_prob: f64, tolerance: f64, decimals: f64, halleys_max_iter: usize, bounds: [(f64,f64);4]) {
     let loop_len = population/2;
 
     let (pmin, pmax): (f64, f64) = bounds[0];
@@ -669,12 +725,14 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
 
     let decimal_precision: f64 = 10.0_f64.powf(-decimals); 
 
+    let params_array_parents: Array1<[f64;4]> = params_array.clone();
+
     for n in 0..loop_len {
         index1 = roulette_indices[2*n];
         index2 = roulette_indices[2*n+1];
         
-        param1 = params_array[index1];
-        param2 = params_array[index2];
+        param1 = params_array_parents[index1];
+        param2 = params_array_parents[index2];
 
         sbx_prob = rng.gen();
 
@@ -691,8 +749,8 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
         param2_new = [0.5 * ((1.0 - beta) * param1[0] + (1.0 + beta) * param2[0]), 0.5 * ((1.0 - beta) * param1[1] + (1.0 + beta) * param2[1]), 0.5 * ((1.0 - beta) * param1[2] + (1.0 + beta) * param2[2]), 0.5 * ((1.0 - beta) * param1[3] + (1.0 + beta) * param2[3])];
         
         if (max_sbx_distr_index - min_sbx_distr_index) > tolerance && (sbx_self_adap_fact - 1.0).abs() > tolerance {
-            (model_rv1, _) = rv_curve_model(time, rv, weights, param1_new, tolerance, decimals, halleys_max_iter);
-            (model_rv2, _) = rv_curve_model(time, rv, weights, param2_new, tolerance, decimals, halleys_max_iter);
+            (model_rv1, _) = rv_curve_model(time, rv, weights, param1_new, tolerance, halleys_max_iter);
+            (model_rv2, _) = rv_curve_model(time, rv, weights, param2_new, tolerance, halleys_max_iter);
 
             score1 = score_function(rv, &model_rv1, weights);
             score2 = score_function(rv, &model_rv2, weights);
@@ -744,38 +802,38 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
             p1index = rng.gen_range(0..4) as usize;
             scale = mutation_scales[p1index];
             if scale <= decimal_precision {
-                param1_new[p1index] = round_f64(param1_new[p1index] + sign.choose(&mut rng).unwrap() * decimal_precision, decimals);
+                param1_new[p1index] = param1_new[p1index] + sign.choose(rng).unwrap() * decimal_precision;
             }
 
             else {
-                param1_new[p1index] = round_f64(param1_new[p1index] + sign.choose(&mut rng).unwrap() * rng.gen_range(decimal_precision..scale), decimals);
+                param1_new[p1index] = param1_new[p1index] + sign.choose(rng).unwrap() * rng.gen_range(decimal_precision..scale);
             }
 
         }
 
         if param1[1] > 0.9 {
-            param1_new[1] = round_f64(rng.gen_range(0.8..0.999), decimals);
+            param1_new[1] = rng.gen_range(0.8..0.999);
         }
 
         if (rng.gen::<f64>() < mut_prob) || twin_params(param1, param2, decimal_precision) {
             p2index = rng.gen_range(0..4) as usize;
             scale = mutation_scales[p2index];
             if scale <= decimal_precision {
-                param2_new[p2index] = round_f64(param2_new[p2index] + sign.choose(&mut rng).unwrap() * decimal_precision, decimals);
+                param2_new[p2index] = param2_new[p2index] + sign.choose(rng).unwrap() * decimal_precision;
             }
 
             else {
-                param2_new[p2index] = round_f64(param2_new[p2index] + sign.choose(&mut rng).unwrap() * rng.gen_range(decimal_precision..scale), decimals);
+                param2_new[p2index] = param2_new[p2index] + sign.choose(rng).unwrap() * rng.gen_range(decimal_precision..scale);
             }
 
         }
 
         if param2[1] > 0.9 {
-            param2_new[1] = round_f64(rng.gen_range(0.8..0.999), decimals);
+            param2_new[1] = rng.gen_range(0.8..0.999);
         }
 
-        param1_new = [round_f64(param1_new[0], decimals), round_f64(param1_new[1], decimals), round_f64(param1_new[2], decimals), round_f64(param1_new[3], decimals)];
-        param2_new = [round_f64(param2_new[0], decimals), round_f64(param2_new[1], decimals), round_f64(param2_new[2], decimals), round_f64(param2_new[3], decimals)];     
+        param1_new = [param1_new[0], param1_new[1], param1_new[2], param1_new[3]];
+        param2_new = [param2_new[0], param2_new[1], param2_new[2], param2_new[3]];     
         
         params_array[2*n] = param1_new;
         params_array[2*n+1] = param2_new;
@@ -785,16 +843,16 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
 
 //Fuction for evaluating the radial velocity curve model.
 //Solves for linear parameters by linear regression.
-fn rv_curve_model(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, sample_param: [f64;4], tolerance: f64, decimals: f64, halleys_max_iter: usize) -> (Array1<f64>,[f64;6]) {
+fn rv_curve_model(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, sample_param: [f64;4], tolerance: f64, halleys_max_iter: usize) -> (Array1<f64>,[f64;6]) {
     let p: f64 = sample_param[0];
     let e: f64 = sample_param[1];
     let mut w: f64 = sample_param[2];
     let m0: f64 = sample_param[3];
 
-    let t0: f64 = p*m0/(2.0*PI);
+    let tref: f64 = (weights*time).sum()/weights.sum();
 
     let B: f64 = e/(1.0+(1.0-e.powf(2.0)).sqrt());
-    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(2.0*PI*(t-t0)/p - 2.0*PI*((t-t0)/p).floor(),e,tolerance,halleys_max_iter));
+    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(wrap_angle(2.0*PI*(t-tref)/p+m0),e,tolerance,halleys_max_iter));
     let nu: Array1<f64> = EA.clone() + 2.0*EA.iter().map(|Ev| (B*Ev.sin()/(1.0-B*Ev.cos())).atan()).collect::<Array1<_>>();
 
     let rterms: Array1<f64> = if (e < tolerance) || (e > 0.1) {
@@ -808,7 +866,7 @@ fn rv_curve_model(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, s
         nu.iter().map(|vv| x/e.sqrt()*vv.cos() - y/e.sqrt()*vv.sin() + x*e.sqrt()).collect::<Array1<_>>()
     };
 
-    let lin_params = lin_params(&rterms,rv,weights,decimals);
+    let lin_params = lin_params(&rterms,rv,weights);
 
     let mut k: f64 = lin_params[0];
     let v0: f64 = lin_params[1];
@@ -829,7 +887,7 @@ fn rv_curve_model(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, s
 
 //Secondary fuction for evaluating the radial velocity curve model.
 //Reads in linear parameters as function arguments.
-fn rv_curve_model2(time: &Array1<f64>, orbit_param: [f64;6], tolerance: f64, halleys_max_iter: usize) -> Array1<f64> {
+fn rv_curve_model2(time: &Array1<f64>, tref: f64, orbit_param: [f64;6], tolerance: f64, halleys_max_iter: usize) -> Array1<f64> {
     let p: f64 = orbit_param[0];
     let e = orbit_param[1];
     let w = orbit_param[2];
@@ -837,10 +895,8 @@ fn rv_curve_model2(time: &Array1<f64>, orbit_param: [f64;6], tolerance: f64, hal
     let k = orbit_param[4];
     let v0 = orbit_param[5];
 
-    let t0: f64 = p*m0/(2.0*PI);
-
     let B: f64 = e/(1.0+(1.0-e.powf(2.0)).sqrt());
-    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(2.0*PI*(t-t0)/p - 2.0*PI*((t-t0)/p).floor(),e,tolerance,halleys_max_iter));
+    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(wrap_angle(2.0*PI*(t-tref)/p+m0),e,tolerance,halleys_max_iter));
     let nu: Array1<f64> = EA.clone() + 2.0*EA.iter().map(|Ev| (B*Ev.sin()/(1.0-B*Ev.cos())).atan()).collect::<Array1<_>>();
 
     let rterms: Array1<f64> = if (e < tolerance) || (e > 0.1) {
@@ -865,13 +921,13 @@ fn score_function(rv: &Array1<f64>, model_rv: &Array1<f64>, weights : &Array1<f6
 }
 
 //Function for evaluating radial velocity curves for an entire Genetic Algorithm generation.
-fn rv_matrix(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, sample_params: &Array1<[f64;4]>, tolerance: f64, decimals: f64, halleys_max_iter: usize) -> (Array2<f64>,Array1<[f64;6]>) {
+fn rv_matrix(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, sample_params: &Array1<[f64;4]>, tolerance: f64, halleys_max_iter: usize) -> (Array2<f64>,Array1<[f64;6]>) {
     let size: usize = time.len();
     let population: usize = sample_params.len(); 
     let mut model_rvs = Array::zeros((population,size));
     let mut orbit_params: Array1<[f64;6]> = Array1::from_elem(population, [0.0;6]);
     for (n,sample_param) in sample_params.iter().enumerate() {
-        let (model_rv,orbit_param) = rv_curve_model(time, rv, weights, *sample_param, tolerance, decimals, halleys_max_iter);
+        let (model_rv,orbit_param) = rv_curve_model(time, rv, weights, *sample_param, tolerance, halleys_max_iter);
         model_rvs.row_mut(n).assign(&model_rv);
         orbit_params[n] = orbit_param;
     }
@@ -908,18 +964,15 @@ fn return_best(score: f64, scores_array: &Array1<f64>, orbit: [f64;6], orbit_par
 
 //Jacobian matrix function for the radial velocity curve equation.
 //An analytic solution is used rather than a numerical estimation to avoid potential approximation and stability issues. 
-fn jacobian(time: &Array1<f64>, orbit_param: [f64;6], tolerance: f64, halleys_max_iter: usize) -> DMatrix<f64> {
+fn jacobian(time: &Array1<f64>, tref: f64, orbit_param: [f64;6], tolerance: f64, halleys_max_iter: usize) -> DMatrix<f64> {
     let p: f64 = orbit_param[0];
     let e: f64 = orbit_param[1];
     let w: f64 = orbit_param[2];
-    let m0: f64 = orbit_param[3];
+    let m0 = orbit_param[3];
     let k: f64 = orbit_param[4];
 
-    let t0: f64 = p*m0/(2.0*PI);
-    let m: Array1<f64> = 2.0*PI*(time-t0)/p - 2.0*PI*((time-t0)/p).mapv(f64::floor);
-
     let B: f64 = e/(1.0+(1.0-e.powf(2.0)).sqrt());
-    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(2.0*PI*(t-t0)/p - 2.0*PI*((t-t0)/p).floor(),e,tolerance,halleys_max_iter));
+    let EA: Array1<f64> = time.map(|t| convert_mean_anomaly_to_eccentric_anomaly(wrap_angle(2.0*PI*(t-tref)/p+m0),e,tolerance,halleys_max_iter));
     let nu: Array1<f64> = EA.clone() + 2.0*EA.iter().map(|Ev| (B*Ev.sin()/(1.0-B*Ev.cos())).atan()).collect::<Array1<_>>();
     let x2: Array1<f64> = (B*EA.sin()/(1.0-B*EA.cos())).powf(2.0);
 
@@ -936,8 +989,8 @@ fn jacobian(time: &Array1<f64>, orbit_param: [f64;6], tolerance: f64, halleys_ma
         let dnu_dB: f64 = 2.0 * (1.0/(1.0 + x2[i])) * dx_dB;
     
         let dE_dm: f64 = 1.0/(1.0 - e * EA[i].cos());
-        let dm_dp: f64 = -(m[i] + m0)*(time[time.len()-1]-time[0])/p.powf(2.0);
-        let dm_dm0: f64 = -1.0;
+        let dm_dp: f64 = -2.0*PI*(time[i] - tref)/p.powf(2.0);
+        let dm_dm0: f64 = 1.0;
     
         let dnu_de: f64 = dnu_dE * dE_de + dnu_dB * dB_de;
         let dnu_dp: f64 = dnu_dE * dE_dm * dm_dp;
@@ -988,7 +1041,7 @@ fn covariance_matrix(hessian: &DMatrix<f64>, tolerance: f64) -> (DMatrix<f64>, u
 }
 
 //Function used for running the Genetic Algorithm.
-fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, bounds:[(f64,f64);4], name: String, export_ls: bool, export_ga: bool, export_lm: bool, cli: &ArgMatches) -> ([f64;6],f64, usize, usize, f64, f64, f64) {
+fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, bounds:[(f64,f64);4], name: String, export_ls: bool, export_ga: bool, export_lm: bool, rng: &mut StdRng, cli: &ArgMatches) -> ([f64;6],f64, usize, usize, f64, f64, f64) {
     let decimals: f64 = cli.get_one::<usize>("decimals").unwrap().to_owned() as f64;
     let tolerance = f64::EPSILON *cli.get_one::<f64>("tolerance").unwrap().to_owned();
     let halleys_max_iter = cli.get_one::<usize>("halleys_maximum_iterations").unwrap().to_owned();
@@ -1007,7 +1060,7 @@ fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>
         max_gens = min_gens;
     }
 
-    let (mut params_array, gls_period, gls_power, gls_logfap): (Array1<[f64;4]>, f64, f64, f64) = init_pop(time, rv, weights, bounds, population, gls_min_obs, name.clone(), export_ls, cli);
+    let (mut params_array, gls_period, gls_power, gls_logfap): (Array1<[f64;4]>, f64, f64, f64) = init_pop(time, rv, weights, bounds, population, gls_min_obs, name.clone(), export_ls, rng, cli);
     
     let mut sbx_distr_indices: Array1<f64> =  Array1::from_elem(population, min_sbx_distr_index);
 
@@ -1051,7 +1104,7 @@ fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>
         'gen_loop: for gen in 1..=max_gens {
             niter_ga = gen;
     
-            (model_rvs,orbit_params)  = rv_matrix(time, rv, weights, &params_array, tolerance, decimals, halleys_max_iter);
+            (model_rvs,orbit_params)  = rv_matrix(time, rv, weights, &params_array, tolerance, halleys_max_iter);
             scores_array = score_matrix(rv,&model_rvs,weights);
             for n in 0..orbit_params.len() {
                 values = vec![orbit_params[n][0].to_string(),orbit_params[n][1].to_string(),orbit_params[n][2].to_string(),orbit_params[n][3].to_string(),orbit_params[n][4].to_string(),orbit_params[n][5].to_string(),scores_array[n].to_string()];
@@ -1080,8 +1133,8 @@ fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>
             }
     
             if gen < max_gens {
-                let roulette_indices = roulette_selection(&scores_array,elite_frac);
-                crossover_mutate(time, rv, weights, &mut params_array, &roulette_indices, &scores_array, population, &mut sbx_distr_indices, min_sbx_distr_index, max_sbx_distr_index, sbx_self_adap_fact, mut_prob, tolerance, decimals, halleys_max_iter, bounds);
+                let roulette_indices = roulette_selection(&scores_array,elite_frac, rng);
+                crossover_mutate(time, rv, weights, &mut params_array, rng, &roulette_indices, &scores_array, population, &mut sbx_distr_indices, min_sbx_distr_index, max_sbx_distr_index, sbx_self_adap_fact, mut_prob, tolerance, decimals, halleys_max_iter, bounds);
                 bounds_check(&mut params_array, bounds);
             }
         }
@@ -1113,7 +1166,7 @@ fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>
         'gen_loop: for gen in 1..=max_gens {
             niter_ga = gen;
 
-            (model_rvs,orbit_params)  = rv_matrix(time, rv, weights, &params_array, tolerance, decimals, halleys_max_iter);
+            (model_rvs,orbit_params)  = rv_matrix(time, rv, weights, &params_array, tolerance, halleys_max_iter);
             scores_array = score_matrix(rv,&model_rvs,weights);
             (_, new_orbit_param) = return_best(best_score,&scores_array,best_orbit_param,&orbit_params);
             (lm_samples, lm_scores, niter_lm) = levenberg_marquardt(&time, &rv, &weights, new_orbit_param, bounds, cli);
@@ -1137,8 +1190,8 @@ fn genetic_algorithm(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>
             }
 
             if gen < max_gens {
-                let roulette_indices = roulette_selection(&scores_array,elite_frac);
-                crossover_mutate(time, rv, weights, &mut params_array, &roulette_indices, &scores_array, population, &mut sbx_distr_indices, min_sbx_distr_index, max_sbx_distr_index, sbx_self_adap_fact, mut_prob, tolerance, decimals, halleys_max_iter, bounds);
+                let roulette_indices = roulette_selection(&scores_array,elite_frac, rng);
+                crossover_mutate(time, rv, weights, &mut params_array, rng, &roulette_indices, &scores_array, population, &mut sbx_distr_indices, min_sbx_distr_index, max_sbx_distr_index, sbx_self_adap_fact, mut_prob, tolerance, decimals, halleys_max_iter, bounds);
                 bounds_check(&mut params_array, bounds);
             }
         }
@@ -1176,10 +1229,12 @@ fn levenberg_marquardt(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     let mut lambda = cli.get_one::<f64>("levenberg_marquardt_damping_factor").unwrap().to_owned();
     let lm_max_iter = cli.get_one::<usize>("levenberg_marquardt_maximum_iterations").unwrap().to_owned();
 
+    let tref: f64 = (weights*time).sum()/weights.sum();
+
     let mut lm_samples: Vec<[f64;6]> = Vec::new();
     lm_samples.push(start_orbit_param);
 
-    let start_model_rv: Array1<f64> = rv_curve_model2(time, start_orbit_param, tolerance, halleys_max_iter);
+    let start_model_rv: Array1<f64> = rv_curve_model2(time, tref, start_orbit_param, tolerance, halleys_max_iter);
 
     let mut resv: DVector<f64> = DVector::from_row_slice((start_model_rv.clone()-rv).as_slice().unwrap());
     let mut parv: DVector<f64> = DVector::from_row_slice(&start_orbit_param);
@@ -1200,7 +1255,7 @@ fn levenberg_marquardt(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     let mut jcbn: DMatrix<f64>;
     let mut hess: DMatrix<f64>;
 
-    jcbn = jacobian(time, orbit_param, tolerance, halleys_max_iter);
+    jcbn = jacobian(time, tref, orbit_param, tolerance, halleys_max_iter);
     hess = jcbn.transpose() * wmatrix.clone() * jcbn.clone();
 
     let mut niter_lm: usize = 0;
@@ -1215,18 +1270,18 @@ fn levenberg_marquardt(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
         new_orbit_param[4] = parv[4] - step[4];
         new_orbit_param[5] = parv[5] - step[5];
 
-        new_orbit_param[0] = round_f64(new_orbit_param[0], decimals);
-        new_orbit_param[1] = round_f64(new_orbit_param[1], decimals);
-        new_orbit_param[2] = round_f64(wrap_angle(new_orbit_param[2]), decimals);
-        new_orbit_param[3] = round_f64(wrap_angle(new_orbit_param[3]), decimals);
-        new_orbit_param[4] = round_f64(new_orbit_param[4], decimals);
-        new_orbit_param[5] = round_f64(new_orbit_param[5], decimals);
+        new_orbit_param[0] = new_orbit_param[0];
+        new_orbit_param[1] = new_orbit_param[1];
+        new_orbit_param[2] = wrap_angle(new_orbit_param[2]);
+        new_orbit_param[3] = wrap_angle(new_orbit_param[3]);
+        new_orbit_param[4] = new_orbit_param[4];
+        new_orbit_param[5] = new_orbit_param[5];
 
         if (new_orbit_param[0] - orbit_param[0]).abs() < 10.0_f64.powf(-decimals) && (new_orbit_param[1] - orbit_param[1]).abs() < 10.0_f64.powf(-decimals) && (new_orbit_param[2] - orbit_param[2]).abs() < 10.0_f64.powf(-decimals) && (new_orbit_param[3] - orbit_param[3]).abs() < 10.0_f64.powf(-decimals) && (new_orbit_param[4] - orbit_param[4]).abs() < 10.0_f64.powf(-decimals) && (new_orbit_param[5] - orbit_param[5]).abs() < 10.0_f64.powf(-decimals) {
             break 'marquardt_loop
         }
 
-        new_model_rv = rv_curve_model2(time, new_orbit_param, tolerance, halleys_max_iter);
+        new_model_rv = rv_curve_model2(time, tref, new_orbit_param, tolerance, halleys_max_iter);
         new_score = score_function(rv,&new_model_rv, weights);
 
         if (new_score > score) &&  bounds_check_bool([new_orbit_param[0],new_orbit_param[1],new_orbit_param[2],new_orbit_param[3]],bounds) {
@@ -1239,7 +1294,7 @@ fn levenberg_marquardt(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             lm_samples.push(orbit_param);
             lm_scores.push(score);
             
-            jcbn = jacobian(time, orbit_param, tolerance, halleys_max_iter);
+            jcbn = jacobian(time, tref, orbit_param, tolerance, halleys_max_iter);
             hess = jcbn.transpose() * wmatrix.clone() * jcbn.clone();
 
             niter_lm+=1;
@@ -1265,6 +1320,8 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
     
     let output_directory: String = cli.get_one::<String>("output_directory").unwrap().to_owned();
 
+    let tref: f64 = (weights*time).sum()/weights.sum();
+
     let (pmin, pmax): (f64, f64) = bounds[0];
     let (emin, emax): (f64, f64) = bounds[1];
     let (wmin, wmax): (f64, f64) = bounds[2];
@@ -1272,7 +1329,7 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
 
     let mut h_array: [f64;6] = [10.0_f64.powf((pmax.log10() - pmin.log10())/(population as f64).powf(0.25)), (emax - emin)/(population as f64).powf(0.25), (wmax - wmin)/(population as f64).powf(0.25), (m0max - m0min)/(population as f64).powf(0.25),0.1*orbit_param[4].abs() + 10.0_f64.powf(-decimals).sqrt(), 0.1*orbit_param[5].abs() + 10.0_f64.powf(-decimals).sqrt()];
 
-    let model_rv: Array1<f64> = rv_curve_model2(time, orbit_param, tolerance, halleys_max_iter);
+    let model_rv: Array1<f64> = rv_curve_model2(time, tref, orbit_param, tolerance, halleys_max_iter);
     let mut score = score_function(rv,&model_rv,weights);
 
     let mut orbit_param_shift: [f64;6] = orbit_param;
@@ -1307,16 +1364,16 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
                 let mut orbit_param_shift_plus: [f64;6] = orbit_param_shift;
                 for k in j..6 {
                     if (k==2) || (k==3) {
-                        orbit_param_shift_minus[k] = round_f64(wrap_angle(orbit_param_shift_minus[k] - h_array[k]), decimals);
-                        orbit_param_shift_plus[k] = round_f64(wrap_angle(orbit_param_shift_plus[k] + h_array[k]), decimals);
+                        orbit_param_shift_minus[k] = wrap_angle(orbit_param_shift_minus[k] - h_array[k]);
+                        orbit_param_shift_plus[k] = wrap_angle(orbit_param_shift_plus[k] + h_array[k]);
                     }
                     else {
-                        orbit_param_shift_minus[k] = round_f64(orbit_param_shift_minus[k] - h_array[k], decimals);
-                        orbit_param_shift_plus[k] = round_f64(orbit_param_shift_plus[k] + h_array[k], decimals);
+                        orbit_param_shift_minus[k] = orbit_param_shift_minus[k] - h_array[k];
+                        orbit_param_shift_plus[k] = orbit_param_shift_plus[k] + h_array[k];
                     }
             
-                    let model_rv_shift_minus: Array1<f64> = rv_curve_model2(time, orbit_param_shift_minus, tolerance, halleys_max_iter);
-                    let model_rv_shift_plus: Array1<f64> = rv_curve_model2(time, orbit_param_shift_plus, tolerance, halleys_max_iter);
+                    let model_rv_shift_minus: Array1<f64> = rv_curve_model2(time, tref, orbit_param_shift_minus, tolerance, halleys_max_iter);
+                    let model_rv_shift_plus: Array1<f64> = rv_curve_model2(time, tref, orbit_param_shift_plus, tolerance, halleys_max_iter);
                     let score_shift_minus: f64 = score_function(rv,&model_rv_shift_minus,weights);
                     let score_shift_plus: f64 = score_function(rv,&model_rv_shift_plus,weights);
 
@@ -1360,8 +1417,8 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
                 let mut score_shift_pattern: f64;
 
                 'pattern_loop: loop {
-                    orbit_param_shift_new = [round_f64(orbit_param_shift[0]+pattern_shift[0], decimals),round_f64(orbit_param_shift[1]+pattern_shift[1], decimals),round_f64(wrap_angle(orbit_param_shift[2]+pattern_shift[2]), decimals),round_f64(wrap_angle(orbit_param_shift[3]+pattern_shift[3]), decimals),round_f64(orbit_param_shift[4]+pattern_shift[4], decimals),round_f64(orbit_param_shift[5]+pattern_shift[5], decimals)];
-                    model_rv_shift_pattern = rv_curve_model2(time, orbit_param_shift_new, tolerance, halleys_max_iter);
+                    orbit_param_shift_new = [orbit_param_shift[0]+pattern_shift[0],orbit_param_shift[1]+pattern_shift[1],wrap_angle(orbit_param_shift[2]+pattern_shift[2]),wrap_angle(orbit_param_shift[3]+pattern_shift[3]),orbit_param_shift[4]+pattern_shift[4],orbit_param_shift[5]+pattern_shift[5]];
+                    model_rv_shift_pattern = rv_curve_model2(time, tref, orbit_param_shift_new, tolerance, halleys_max_iter);
                     score_shift_pattern = score_function(rv,&model_rv_shift_pattern,weights);
 
                     if score_shift_pattern > score && bounds_check_bool([orbit_param_shift_new[0],orbit_param_shift_new[1],orbit_param_shift_new[2],orbit_param_shift_new[3]], bounds) {
@@ -1388,16 +1445,16 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
                 let mut orbit_param_shift_plus: [f64;6] = orbit_param_shift;
                 for k in j..6 {
                     if (k==2) || (k==3) {
-                        orbit_param_shift_minus[k] = round_f64(wrap_angle(orbit_param_shift_minus[k] - h_array[k]), decimals);
-                        orbit_param_shift_plus[k] = round_f64(wrap_angle(orbit_param_shift_plus[k] + h_array[k]), decimals);
+                        orbit_param_shift_minus[k] = wrap_angle(orbit_param_shift_minus[k] - h_array[k]);
+                        orbit_param_shift_plus[k] = wrap_angle(orbit_param_shift_plus[k] + h_array[k]);
                     }
                     else {
-                        orbit_param_shift_minus[k] = round_f64(orbit_param_shift_minus[k] - h_array[k], decimals);
-                        orbit_param_shift_plus[k] = round_f64(orbit_param_shift_plus[k] + h_array[k], decimals);
+                        orbit_param_shift_minus[k] = orbit_param_shift_minus[k] - h_array[k];
+                        orbit_param_shift_plus[k] = orbit_param_shift_plus[k] + h_array[k];
                     }
             
-                    let model_rv_shift_minus: Array1<f64> = rv_curve_model2(time, orbit_param_shift_minus, tolerance, halleys_max_iter);
-                    let model_rv_shift_plus: Array1<f64> = rv_curve_model2(time, orbit_param_shift_plus, tolerance, halleys_max_iter);
+                    let model_rv_shift_minus: Array1<f64> = rv_curve_model2(time, tref, orbit_param_shift_minus, tolerance, halleys_max_iter);
+                    let model_rv_shift_plus: Array1<f64> = rv_curve_model2(time, tref, orbit_param_shift_plus, tolerance, halleys_max_iter);
                     let score_shift_minus: f64 = score_function(rv,&model_rv_shift_minus,weights);
                     let score_shift_plus: f64 = score_function(rv,&model_rv_shift_plus,weights);
 
@@ -1442,8 +1499,8 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
                 let mut score_shift_pattern: f64;
 
                 'pattern_loop: loop {
-                    orbit_param_shift_new = [round_f64(orbit_param_shift[0]+pattern_shift[0], decimals),round_f64(orbit_param_shift[1]+pattern_shift[1], decimals),round_f64(wrap_angle(orbit_param_shift[2]+pattern_shift[2]), decimals),round_f64(wrap_angle(orbit_param_shift[3]+pattern_shift[3]), decimals),round_f64(orbit_param_shift[4]+pattern_shift[4], decimals),round_f64(orbit_param_shift[5]+pattern_shift[5], decimals)];
-                    model_rv_shift_pattern = rv_curve_model2(time, orbit_param_shift_new, tolerance, halleys_max_iter);
+                    orbit_param_shift_new = [orbit_param_shift[0]+pattern_shift[0],orbit_param_shift[1]+pattern_shift[1],wrap_angle(orbit_param_shift[2]+pattern_shift[2]),wrap_angle(orbit_param_shift[3]+pattern_shift[3]),orbit_param_shift[4]+pattern_shift[4],orbit_param_shift[5]+pattern_shift[5]];
+                    model_rv_shift_pattern = rv_curve_model2(time, tref, orbit_param_shift_new, tolerance, halleys_max_iter);
                     score_shift_pattern = score_function(rv,&model_rv_shift_pattern,weights);
 
                     if score_shift_pattern > score && bounds_check_bool([orbit_param_shift_new[0],orbit_param_shift_new[1],orbit_param_shift_new[2],orbit_param_shift_new[3]], bounds) {
@@ -1462,14 +1519,15 @@ fn hooke_jeeves(time: &Array1<f64>,rv: &Array1<f64>, weights: &Array1<f64>, orbi
     (orbit_param_shift,score,niter)
 }
 
-//Gaussian likelihood function used for Metropolis-Hastings sampling.
-fn lnlikelihood(rv: &Array1<f64>, model_rv: &Array1<f64>) -> f64 {
-    let var: f64 = (rv-model_rv).powf(2.0).sum()/(rv.len() as f64);
-    -(rv.len() as f64)/2.0 * (2.0*PI*var).ln() - 0.5/var * (rv - model_rv).powf(2.0).sum()
+//Gaussian likelihood function used for Metropolis-Hastings sampling and AICc/BIC.
+fn lnlikelihood(rv: &Array1<f64>, model_rv: &Array1<f64>, weights: &Array1<f64>) -> f64 {
+    let nobs = rv.len() as f64;
+    let chi2 = (weights * &(rv - model_rv).mapv(|r| r * r)).sum();
+    -0.5 * nobs * ((2.0 * PI * chi2 / nobs).ln() + 1.0) + 0.5 * weights.mapv(f64::ln).sum()
 }
 
 //Function used for running Metropolis-Hastings algorithm.
-fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, orbit_param: [f64;6], uncertainties: [f64;6], score: f64, asini_coeff: f64, bmf_coeff: f64, bounds: [(f64,f64);4], name: String, export: bool, cli: &ArgMatches) -> ([f64;6], f64, [f64;36]) {
+fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>, orbit_param: [f64;6], uncertainties: [f64;6], score: f64, asini_coeff: f64, bmf_coeff: f64, bounds: [(f64,f64);4], name: String, export: bool, rng: &mut StdRng, cli: &ArgMatches) -> ([f64;6], f64, [f64;36]) {
     let decimals: f64 = cli.get_one::<usize>("decimals").unwrap().to_owned() as f64;
     let tolerance = f64::EPSILON *cli.get_one::<f64>("tolerance").unwrap().to_owned();
     let halleys_max_iter = cli.get_one::<usize>("halleys_maximum_iterations").unwrap().to_owned();
@@ -1479,6 +1537,8 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     let confidence_level: f64 = cli.get_one::<f64>("metropolis_hastings_confidence_level").unwrap().to_owned();
     let output_directory: String = cli.get_one::<String>("output_directory").unwrap().to_owned();
 
+    let tref: f64 = (weights*time).sum()/weights.sum();
+
     if chains == 0 || chain_samples == 0 {
         return (orbit_param, score, [f64::NAN;36]);
     }
@@ -1486,18 +1546,33 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     let mut best_orbit_param = orbit_param; 
     
     let mut u_array: [f64;6] = uncertainties;
-    let u_lbound: f64 = 10.0_f64.powf(-decimals);
-    let u_ubounds: [f64;6] = [orbit_param[0],1.0,2.0*PI,2.0*PI,orbit_param[4]+orbit_param[5].abs(),orbit_param[4]+orbit_param[5].abs()];
     for n in 0..u_array.len() {
-        if (uncertainties[n] < u_lbound) || (uncertainties[n] > u_ubounds[n]) || u_array[n].is_nan() {
+        if !u_array[n].is_finite() || u_array[n] <= 0.0 {
             u_array[n] = 0.1*orbit_param[n].abs() + 10.0_f64.powf(-decimals).sqrt();
         }
     }
 
-    let normal_p = Normal::new(0.0, u_array[0]).unwrap();
-    let normal_e = Normal::new(0.0, u_array[1]).unwrap();
-    let normal_w = Normal::new(0.0, u_array[2]).unwrap();
-    let normal_m0 = Normal::new(0.0, u_array[3]).unwrap();
+    let mut normal_p = Normal::new(0.0, u_array[0]).unwrap();
+    let mut normal_e = Normal::new(0.0, u_array[1]).unwrap();
+    let mut normal_w = Normal::new(0.0, u_array[2]).unwrap();
+    let mut normal_m0 = Normal::new(0.0, u_array[3]).unwrap();
+    
+    if cli.contains_id("fix_P") {
+       normal_p = Normal::new(0.0, 0.0).unwrap();
+    }
+
+    if cli.contains_id("fix_e") {
+       normal_e = Normal::new(0.0, 0.0).unwrap();
+    }
+
+    if cli.contains_id("fix_w") {
+       normal_w = Normal::new(0.0, 0.0).unwrap();
+    }
+
+    if cli.contains_id("fix_M0") {
+       normal_m0 = Normal::new(0.0, 0.0).unwrap();
+    }
+
     let normal_k = Normal::new(0.0, u_array[4]).unwrap();
     let normal_v0 = Normal::new(0.0, u_array[5]).unwrap();
 
@@ -1537,8 +1612,6 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
 
     let mut acceptance_probability: f64;
 
-    let mut rng = rand::thread_rng();
-
     let mut orbit_samples_vec: Vec<[f64;9]> = Vec::new();
 
     if export {
@@ -1557,12 +1630,12 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
         let mut values: Vec<String>;
 
         for _ in 0..chains {
-            p_old = round_f64(orbit_param[0] + normal_p.sample(&mut rng), decimals);
-            e_old = round_f64(orbit_param[1] + normal_e.sample(&mut rng), decimals);
-            w_old = round_f64(wrap_angle(orbit_param[2] + normal_w.sample(&mut rng)), decimals);
-            m0_old = round_f64(wrap_angle(orbit_param[3] + normal_m0.sample(&mut rng)), decimals);
-            k_old = round_f64(orbit_param[4] + normal_k.sample(&mut rng), decimals);
-            v0_old = round_f64(orbit_param[5] + normal_v0.sample(&mut rng), decimals);
+            p_old = orbit_param[0] + normal_p.sample(rng);
+            e_old = orbit_param[1] + normal_e.sample(rng);
+            w_old = wrap_angle(orbit_param[2] + normal_w.sample(rng));
+            m0_old = wrap_angle(orbit_param[3] + normal_m0.sample(rng));
+            k_old = orbit_param[4] + normal_k.sample(rng);
+            v0_old = orbit_param[5] + normal_v0.sample(rng);
 
             if (!bounds_check_bool([p_old, e_old, w_old, m0_old], bounds)) || (k_old < 0.0) {
                 p_old = orbit_param[0];
@@ -1573,13 +1646,13 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                 v0_old = orbit_param[5];           
             }
 
-            t0_old = p_old*m0_old/(2.0*PI);
+            t0_old = tref - p_old*m0_old/(2.0*PI);
             log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old).sqrt() / AU_CGS).log10();
             log_f_m_old = (bmf_coeff*(p_old*k_old.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_old.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
 
-            model_rv = rv_curve_model2(time, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
+            model_rv = rv_curve_model2(time, tref, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
 
-            lnlikelihood_old = lnlikelihood(rv, &model_rv);
+            lnlikelihood_old = lnlikelihood(rv, &model_rv, &weights);
             score_old = score_function(rv, &model_rv,weights);
             
             if score_old > score {
@@ -1590,22 +1663,22 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             orbit_samples_vec.push([p_old, e_old, w_old, m0_old, k_old, v0_old, t0_old, log_asini_old, log_f_m_old]);
 
             for _ in 0..burn_in {
-                p_new = round_f64(p_old + normal_p.sample(&mut rng), decimals);
-                e_new = round_f64(e_old + normal_e.sample(&mut rng), decimals);
-                w_new = round_f64(wrap_angle(w_old + normal_w.sample(&mut rng)), decimals);
-                m0_new = round_f64(wrap_angle(m0_old + normal_m0.sample(&mut rng)), decimals);
-                k_new = round_f64(k_old + normal_k.sample(&mut rng), decimals);
+                p_new = p_old + normal_p.sample(rng);
+                e_new = e_old + normal_e.sample(rng);
+                w_new = wrap_angle(w_old + normal_w.sample(rng));
+                m0_new = wrap_angle(m0_old + normal_m0.sample(rng));
+                k_new = k_old + normal_k.sample(rng);
 
                 if (bounds_check_bool([p_new, e_new, w_new, m0_new], bounds)) &&  (k_new > 0.0) {
-                    v0_new = round_f64(v0_old + normal_v0.sample(&mut rng), decimals);
+                    v0_new = v0_old + normal_v0.sample(rng);
 
-                    t0_new = p_new*m0_new/(2.0*PI);
+                    t0_new = tref - p_new*m0_new/(2.0*PI);
                     log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
-                    model_rv = rv_curve_model2(time, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
+                    model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
 
-                    lnlikelihood_new = lnlikelihood(rv, &model_rv);
+                    lnlikelihood_new = lnlikelihood(rv, &model_rv, &weights);
                     score_new = score_function(rv, &model_rv,weights);
 
                     if score_new > score {
@@ -1658,22 +1731,22 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                 let _ = output_file.write_all("\n".as_bytes());
                 write(&output_file,values);
 
-                p_new = round_f64(p_old + normal_p.sample(&mut rng), decimals);
-                e_new = round_f64(e_old + normal_e.sample(&mut rng), decimals);
-                w_new = round_f64(wrap_angle(w_old + normal_w.sample(&mut rng)), decimals);
-                m0_new = round_f64(wrap_angle(m0_old + normal_m0.sample(&mut rng)), decimals);
-                k_new = round_f64(k_old + normal_k.sample(&mut rng), decimals);
+                p_new = p_old + normal_p.sample(rng);
+                e_new = e_old + normal_e.sample(rng);
+                w_new = wrap_angle(w_old + normal_w.sample(rng));
+                m0_new = wrap_angle(m0_old + normal_m0.sample(rng));
+                k_new = k_old + normal_k.sample(rng);
 
                 if (bounds_check_bool([p_new, e_new, w_new, m0_new], bounds)) &&  (k_new > 0.0) {
-                    v0_new = round_f64(v0_old + normal_v0.sample(&mut rng), decimals);
+                    v0_new = v0_old + normal_v0.sample(rng);
 
-                    t0_new = p_new*m0_new/(2.0*PI);
+                    t0_new = tref - p_new*m0_new/(2.0*PI);
                     log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
-                    model_rv = rv_curve_model2(time, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
+                    model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
 
-                    lnlikelihood_new = lnlikelihood(rv, &model_rv);
+                    lnlikelihood_new = lnlikelihood(rv, &model_rv, &weights);
                     score_new = score_function(rv, &model_rv,weights);
 
                     likelihood_ratio = E.powf(lnlikelihood_new - lnlikelihood_old);
@@ -1723,12 +1796,12 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
 
     else {
         for _ in 0..chains {
-            p_old = round_f64(orbit_param[0] + normal_p.sample(&mut rng), decimals);
-            e_old = round_f64(orbit_param[1] + normal_e.sample(&mut rng), decimals);
-            w_old = round_f64(wrap_angle(orbit_param[2] + normal_w.sample(&mut rng)), decimals);
-            m0_old = round_f64(wrap_angle(orbit_param[3] + normal_m0.sample(&mut rng)), decimals);
-            k_old = round_f64(orbit_param[4] + normal_k.sample(&mut rng), decimals);
-            v0_old = round_f64(orbit_param[5] + normal_v0.sample(&mut rng), decimals);
+            p_old = orbit_param[0] + normal_p.sample(rng);
+            e_old = orbit_param[1] + normal_e.sample(rng);
+            w_old = wrap_angle(orbit_param[2] + normal_w.sample(rng));
+            m0_old = wrap_angle(orbit_param[3] + normal_m0.sample(rng));
+            k_old = orbit_param[4] + normal_k.sample(rng);
+            v0_old = orbit_param[5] + normal_v0.sample(rng);
 
             if (!bounds_check_bool([p_old, e_old, w_old, m0_old], bounds)) || (k_old < 0.0) {
                 p_old = orbit_param[0];
@@ -1739,13 +1812,13 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                 v0_old = orbit_param[5];           
             }
 
-            t0_old = p_old*m0_old/(2.0*PI);
+            t0_old = tref - p_old*m0_old/(2.0*PI);
             log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old).sqrt() / AU_CGS).log10();
             log_f_m_old = (bmf_coeff*(p_old*k_old.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_old.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
 
-            model_rv = rv_curve_model2(time, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
+            model_rv = rv_curve_model2(time, tref, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
 
-            lnlikelihood_old = lnlikelihood(rv, &model_rv);
+            lnlikelihood_old = lnlikelihood(rv, &model_rv, &weights);
             score_old = score_function(rv, &model_rv,weights);
             
             if score_old > score {
@@ -1756,22 +1829,22 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             orbit_samples_vec.push([p_old, e_old, w_old, m0_old, k_old, v0_old, t0_old, log_asini_old, log_f_m_old]);
 
             for _ in 0..burn_in {
-                p_new = round_f64(p_old + normal_p.sample(&mut rng), decimals);
-                e_new = round_f64(e_old + normal_e.sample(&mut rng), decimals);
-                w_new = round_f64(wrap_angle(w_old + normal_w.sample(&mut rng)), decimals);
-                m0_new = round_f64(wrap_angle(m0_old + normal_m0.sample(&mut rng)), decimals);
-                k_new = round_f64(k_old + normal_k.sample(&mut rng), decimals);
+                p_new = p_old + normal_p.sample(rng);
+                e_new = e_old + normal_e.sample(rng);
+                w_new = wrap_angle(w_old + normal_w.sample(rng));
+                m0_new = wrap_angle(m0_old + normal_m0.sample(rng));
+                k_new = k_old + normal_k.sample(rng);
 
                 if (bounds_check_bool([p_new, e_new, w_new, m0_new], bounds)) &&  (k_new > 0.0) {
-                    v0_new = round_f64(v0_old + normal_v0.sample(&mut rng), decimals);
+                    v0_new = v0_old + normal_v0.sample(rng);
 
-                    t0_new = p_new*m0_new/(2.0*PI);
+                    t0_new = tref - p_new*m0_new/(2.0*PI);
                     log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
-                    model_rv = rv_curve_model2(time, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
+                    model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
 
-                    lnlikelihood_new = lnlikelihood(rv, &model_rv);
+                    lnlikelihood_new = lnlikelihood(rv, &model_rv, &weights);
                     score_new = score_function(rv, &model_rv,weights);
 
                     if score_new > score {
@@ -1818,22 +1891,22 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             }
         
             for _ in 0..chain_samples {
-                p_new = round_f64(p_old + normal_p.sample(&mut rng), decimals);
-                e_new = round_f64(e_old + normal_e.sample(&mut rng), decimals);
-                w_new = round_f64(wrap_angle(w_old + normal_w.sample(&mut rng)), decimals);
-                m0_new = round_f64(wrap_angle(m0_old + normal_m0.sample(&mut rng)), decimals);
-                k_new = round_f64(k_old + normal_k.sample(&mut rng), decimals);
+                p_new = p_old + normal_p.sample(rng);
+                e_new = e_old + normal_e.sample(rng);
+                w_new = wrap_angle(w_old + normal_w.sample(rng));
+                m0_new = wrap_angle(m0_old + normal_m0.sample(rng));
+                k_new = k_old + normal_k.sample(rng);
 
                 if (bounds_check_bool([p_new, e_new, w_new, m0_new], bounds)) &&  (k_new > 0.0) {
-                    v0_new = round_f64(v0_old + normal_v0.sample(&mut rng), decimals);
+                    v0_new = v0_old + normal_v0.sample(rng);
 
-                    t0_new = p_new*m0_new/(2.0*PI);
+                    t0_new = tref - p_new*m0_new/(2.0*PI);
                     log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
-                    model_rv = rv_curve_model2(time, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
+                    model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
 
-                    lnlikelihood_new = lnlikelihood(rv, &model_rv);
+                    lnlikelihood_new = lnlikelihood(rv, &model_rv, &weights);
 
                     likelihood_ratio = E.powf(lnlikelihood_new - lnlikelihood_old);
 
@@ -1914,34 +1987,34 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     log_asini_array.sort_by(|a, b| a.total_cmp(b));
     log_f_m_array.sort_by(|a, b| a.total_cmp(b));
 
-    let p_mean: f64 = round_f64(p_array.iter().sum::<f64>()/(p_array.len() as f64), decimals);
-    let e_mean: f64 = round_f64(e_array.iter().sum::<f64>()/(e_array.len() as f64), decimals);
-    let w_mean: f64 = round_f64(w_array.iter().sum::<f64>()/(w_array.len() as f64), decimals);
-    let m0_mean: f64 = round_f64(m0_array.iter().sum::<f64>()/(m0_array.len() as f64), decimals);
-    let k_mean: f64 = round_f64(k_array.iter().sum::<f64>()/(k_array.len() as f64), decimals);
-    let v0_mean: f64 = round_f64(v0_array.iter().sum::<f64>()/(v0_array.len() as f64), decimals);
-    let t0_mean: f64 = round_f64(t0_array.iter().sum::<f64>()/(t0_array.len() as f64), decimals);
+    let p_mean: f64 = p_array.iter().sum::<f64>()/(p_array.len() as f64);
+    let e_mean: f64 = e_array.iter().sum::<f64>()/(e_array.len() as f64);
+    let w_mean: f64 = w_array.iter().sum::<f64>()/(w_array.len() as f64);
+    let m0_mean: f64 = m0_array.iter().sum::<f64>()/(m0_array.len() as f64);
+    let k_mean: f64 = k_array.iter().sum::<f64>()/(k_array.len() as f64);
+    let v0_mean: f64 = v0_array.iter().sum::<f64>()/(v0_array.len() as f64);
+    let t0_mean: f64 = t0_array.iter().sum::<f64>()/(t0_array.len() as f64);
     let log_asini_mean: f64 = log_asini_array.iter().sum::<f64>()/(log_asini_array.len() as f64);
     let log_f_m_mean: f64 = log_f_m_array.iter().sum::<f64>()/(log_f_m_array.len() as f64);
 
-    let p_std: f64 = round_f64((p_array.iter().map(|p| (p-p_mean).powf(2.0)).sum::<f64>()/(p_array.len() as f64)).sqrt(), decimals);
-    let e_std: f64 = round_f64((e_array.iter().map(|e| (e-e_mean).powf(2.0)).sum::<f64>()/(e_array.len() as f64)).sqrt(), decimals);
-    let w_std: f64 = round_f64((w_array.iter().map(|w| (w-w_mean).powf(2.0)).sum::<f64>()/(w_array.len() as f64)).sqrt(), decimals);
-    let m0_std: f64 = round_f64((m0_array.iter().map(|m0| (m0-m0_mean).powf(2.0)).sum::<f64>()/(m0_array.len() as f64)).sqrt(), decimals);
-    let k_std: f64 = round_f64((k_array.iter().map(|k| (k-k_mean).powf(2.0)).sum::<f64>()/(k_array.len() as f64)).sqrt(), decimals);
-    let v0_std: f64 = round_f64((v0_array.iter().map(|v0| (v0-v0_mean).powf(2.0)).sum::<f64>()/(v0_array.len() as f64)).sqrt(), decimals);
-    let t0_std: f64 = round_f64((t0_array.iter().map(|t0| (t0-t0_mean).powf(2.0)).sum::<f64>()/(t0_array.len() as f64)).sqrt(), decimals);
+    let p_std: f64 = (p_array.iter().map(|p| (p-p_mean).powf(2.0)).sum::<f64>()/(p_array.len() as f64)).sqrt();
+    let e_std: f64 = (e_array.iter().map(|e| (e-e_mean).powf(2.0)).sum::<f64>()/(e_array.len() as f64)).sqrt();
+    let w_std: f64 = (w_array.iter().map(|w| (w-w_mean).powf(2.0)).sum::<f64>()/(w_array.len() as f64)).sqrt();
+    let m0_std: f64 = (m0_array.iter().map(|m0| (m0-m0_mean).powf(2.0)).sum::<f64>()/(m0_array.len() as f64)).sqrt();
+    let k_std: f64 = (k_array.iter().map(|k| (k-k_mean).powf(2.0)).sum::<f64>()/(k_array.len() as f64)).sqrt();
+    let v0_std: f64 = (v0_array.iter().map(|v0| (v0-v0_mean).powf(2.0)).sum::<f64>()/(v0_array.len() as f64)).sqrt();
+    let t0_std: f64 = (t0_array.iter().map(|t0| (t0-t0_mean).powf(2.0)).sum::<f64>()/(t0_array.len() as f64)).sqrt();
     let log_asini_std: f64 = (log_asini_array.iter().map(|log_asini| (log_asini-log_asini_mean).powf(2.0)).sum::<f64>()/(log_asini_array.len() as f64)).sqrt();
     let log_f_m_std: f64 = (log_f_m_array.iter().map(|log_f_m| (log_f_m-log_f_m_mean).powf(2.0)).sum::<f64>()/(log_f_m_array.len() as f64)).sqrt();
 
     let (index_l, index_u): (usize, usize) = ((((1.0-confidence_level)/2.0*(n_orbit_samples as f64)).round() as usize), (((n_orbit_samples as f64) - ((1.0-confidence_level)/2.0*(n_orbit_samples as f64)).round()) as usize));
 
-    (best_orbit_param, score, [p_mean, p_std, round_f64(p_array[index_l], decimals), round_f64(p_array[index_u], decimals), e_mean, e_std, round_f64(e_array[index_l], decimals), round_f64(e_array[index_u], decimals),
-    w_mean, w_std, round_f64(w_array[index_l], decimals), round_f64(w_array[index_u], decimals), m0_mean, m0_std, round_f64(m0_array[index_l], decimals), round_f64(m0_array[index_u], decimals),
-    k_mean, k_std, round_f64(k_array[index_l], decimals), round_f64(k_array[index_u], decimals), v0_mean, v0_std, round_f64(v0_array[index_l], decimals), round_f64(v0_array[index_u], decimals),
-    t0_mean, t0_std, round_f64(t0_array[index_l], decimals), round_f64(t0_array[index_u], decimals),
-    round_f64(log_asini_mean, decimals), round_f64(log_asini_std, decimals), round_f64(log_asini_array[index_l], decimals), round_f64(log_asini_array[index_u], decimals),
-    round_f64(log_f_m_mean, decimals), round_f64(log_f_m_std, decimals), round_f64(log_f_m_array[index_l], decimals), round_f64(log_f_m_array[index_u], decimals)])
+    (best_orbit_param, score, [p_mean, p_std, p_array[index_l], p_array[index_u], e_mean, e_std, e_array[index_l], e_array[index_u],
+    w_mean, w_std, w_array[index_l], w_array[index_u], m0_mean, m0_std, m0_array[index_l], m0_array[index_u],
+    k_mean, k_std, k_array[index_l], k_array[index_u], v0_mean, v0_std, v0_array[index_l], v0_array[index_u],
+    t0_mean, t0_std, t0_array[index_l], t0_array[index_u],
+    log_asini_mean, log_asini_std, log_asini_array[index_l], log_asini_array[index_u],
+    log_f_m_mean, log_f_m_std, log_f_m_array[index_l], log_f_m_array[index_u]])
 }
 
 fn durbin_watson_correlation(residuals: &Array1<f64>) -> f64 {
@@ -1959,13 +2032,15 @@ fn write(mut output_file: &File, values: Vec<String>) {
 
 //Function used to plot phased radial velocity curve with fitted model and residuals shown.
 //Associated numerical values given in right-hand side panel.
-fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>, rv_res_o: &Array1<f64>, result: &IndexMap<String, String>, rundate_string: String, has_errors: bool, gls:bool, cli: &ArgMatches) {
+fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>, rv_res_o: &Array1<f64>, weights: &Array1<f64>, result: &IndexMap<String, String>, rundate_string: String, has_errors: bool, gls:bool, cli: &ArgMatches) {
     let tolerance = f64::EPSILON *cli.get_one::<f64>("tolerance").unwrap().to_owned();
     let halleys_max_iter = cli.get_one::<usize>("halleys_maximum_iterations").unwrap().to_owned();
     let time_unit: String = cli.get_one::<String>("time_unit").unwrap().to_owned();
     let rv_unit: String = cli.get_one::<String>("radial_velocity_unit").unwrap().to_owned();
     let confidence_level: f64 = cli.get_one::<f64>("metropolis_hastings_confidence_level").unwrap().to_owned();
     let output_directory: String = cli.get_one::<String>("output_directory").unwrap().to_owned();
+
+    let tref: f64 = (weights.clone()*time).sum()/weights.clone().sum();
 
     let plot_directory_exists: bool = Path::new((output_directory.clone() + "/plots").as_str()).is_dir();
 
@@ -2049,7 +2124,9 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     let sw_w: String = result["sw_W"].clone();
     let sw_logp: String = result["sw_logp"].clone();
     let dw_c: String = result["dw_C"].clone();
-    let accel_snr: String = result["accel_snr"].clone();
+    let accel_snr: String = result["accel_snr"].clone();    
+    let del_aicc: String = result["del_aicc"].clone();
+    let del_bic: String = result["del_bic"].clone();
 
     let runtime: String = result["runtime"].clone();
     let population: String = result["population"].clone();
@@ -2080,7 +2157,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     
     let model_phase: Array1<f64> =  Array1::linspace(0.0, 1.0, phase_res);
     let model_time: Array1<f64> = t0_float + model_phase.clone()*p_float;
-    let model_rv: Array1<f64> = rv_curve_model2(&model_time, [p_float, e_float, w_float, m0_float, k_float, v0_float], tolerance, halleys_max_iter);
+    let model_rv: Array1<f64> = rv_curve_model2(&model_time, tref, [p_float, e_float, w_float, m0_float, k_float, v0_float], tolerance, halleys_max_iter);
  
     let mut indices: Vec<_> = (0..phase_o.len()).collect();
     indices.sort_by(|&i1, &i2| phase_o[i1].total_cmp(&phase_o[i2]));
@@ -2217,7 +2294,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "Orbital Parameters".to_string(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
     
     row_height += 5;
@@ -2225,7 +2302,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "-------------------------------".to_string(),
         (1010, row_height+5),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2234,14 +2311,14 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
         root.draw(&Text::new(
             "P* = ".to_string()+p.as_str()+" +/- "+p_err.as_str()+" ["+time_unit.as_str()+"]",
             (1010, row_height),
-            ("sans-serif", 12).into_font().color(&BLACK),
+            ("sans-serif", 10).into_font().color(&BLACK),
         )).unwrap();
     }
     else {
         root.draw(&Text::new(
             "P^ = ".to_string()+p.as_str()+" +/- "+p_err.as_str()+" ["+time_unit.as_str()+"]",
             (1010, row_height),
-            ("sans-serif", 12).into_font().color(&BLACK),
+            ("sans-serif", 10).into_font().color(&BLACK),
         )).unwrap();
     }
 
@@ -2250,7 +2327,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "e = ".to_string()+e.as_str()+" +/- "+e_err.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2258,7 +2335,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "w = ".to_string()+w.as_str()+" +/- "+w_err.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2266,7 +2343,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "M0 = ".to_string()+m0.as_str()+" +/- "+m0_err.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2274,7 +2351,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "K = ".to_string()+k.as_str()+" +/- "+k_err.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2282,7 +2359,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "v0 = ".to_string()+v0.as_str()+" +/- "+v0_err.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2290,7 +2367,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "t0 = ".to_string()+t0.as_str()+" +/- "+t0_err.as_str()+" ["+time_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2298,7 +2375,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_asini = ".to_string()+log_asini.as_str()+" +/- "+log_asini_err.as_str()+" [AU]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2306,7 +2383,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_f(M) = ".to_string()+log_f_m.as_str()+" +/- "+log_f_m_err.as_str()+" [Msol]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap_section;
@@ -2314,7 +2391,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "Goodness of Fit Statistics".to_string(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
     
     row_height += 5;
@@ -2322,7 +2399,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "-----------------------------------------".to_string(),
         (1010, row_height+5),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2330,7 +2407,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "drvm = ".to_string()+drvm.as_str()+"; mpg = "+mpg.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2338,7 +2415,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "rms = ".to_string()+rms.as_str()+" | rms_dof = "+rms_dof.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2346,7 +2423,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "skew = ".to_string()+skew.as_str()+" | skew_dof = "+skew_dof.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2354,7 +2431,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "\u{03C7}\u{00B2}_n = ".to_string()+chi2_n.as_str()+" | \u{03C7}\u{00B2}_dof = "+chi2_dof.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2362,7 +2439,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "LF: D = ".to_string()+lf_d.as_str()+" & logp = "+lf_logp.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2370,7 +2447,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "AD: A\u{00B2} = ".to_string()+ad_a2.as_str()+" & logp = "+ad_logp.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2378,7 +2455,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "SW: W = ".to_string()+sw_w.as_str()+" & logp = "+sw_logp.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2386,7 +2463,15 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "DW: C = ".to_string()+dw_c.as_str()+" & accel_snr = "+accel_snr.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
+    )).unwrap();
+
+    row_height += gap;
+
+    root.draw(&Text::new(
+        "\u{0394}aicc = ".to_string()+del_aicc.as_str()+" & \u{0394}bic = "+del_bic.as_str(),
+        (1010, row_height),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap_section;
@@ -2394,7 +2479,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "Orbital Posteriors".to_string()+ " (CL = "+(confidence_level*100.0).to_string().as_str()+"%)",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
     
     row_height += 5;
@@ -2402,7 +2487,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "------------------------------------------------".to_string(),
         (1010, row_height+5),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2410,7 +2495,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "samples: ".to_string()+chains.as_str()+" x "+chain_samples.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2418,7 +2503,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "P: \u{03BC} = ".to_string()+p_mean.as_str()+ "; \u{03C3} = "+p_std.as_str()+" ["+time_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2426,7 +2511,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "P:  L-CL= ".to_string()+p_l.as_str()+ "; U-CL = "+p_u.as_str()+" ["+time_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2434,7 +2519,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "e: \u{03BC} = ".to_string()+e_mean.as_str()+ "; \u{03C3} = "+e_std.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2442,7 +2527,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "e:  L-CL= ".to_string()+e_l.as_str()+ "; U-CL = "+e_u.as_str(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
     
     row_height += gap;
@@ -2450,7 +2535,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "w: \u{03BC} = ".to_string()+w_mean.as_str()+ "; \u{03C3} = "+w_std.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2458,7 +2543,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "w:  L-CL= ".to_string()+w_l.as_str()+ "; U-CL = "+w_u.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2466,7 +2551,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "M0: \u{03BC} = ".to_string()+m0_mean.as_str()+ "; \u{03C3} = "+m0_std.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2474,7 +2559,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "M0:  L-CL= ".to_string()+m0_l.as_str()+ "; U-CL = "+m0_u.as_str()+" [rad]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2482,7 +2567,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "K: \u{03BC} = ".to_string()+k_mean.as_str()+ "; \u{03C3} = "+k_std.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2490,7 +2575,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "K:  L-CL= ".to_string()+k_l.as_str()+ "; U-CL = "+k_u.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2498,7 +2583,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "v0: \u{03BC} = ".to_string()+v0_mean.as_str()+ "; \u{03C3} = "+v0_std.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2506,7 +2591,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "v0:  L-CL= ".to_string()+v0_l.as_str()+ "; U-CL = "+v0_u.as_str()+" ["+rv_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2514,7 +2599,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "t0: \u{03BC} = ".to_string()+t0_mean.as_str()+ "; \u{03C3} = "+t0_std.as_str()+" ["+time_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2522,7 +2607,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "t0:  L-CL= ".to_string()+t0_l.as_str()+ "; U-CL = "+t0_u.as_str()+" ["+time_unit.as_str()+"]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2530,7 +2615,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_asini: \u{03BC} = ".to_string()+log_asini_mean.as_str()+ "; \u{03C3} = "+log_asini_std.as_str()+" [AU]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2538,7 +2623,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_asini:  L-CL= ".to_string()+log_asini_l.as_str()+ "; U-CL = "+log_asini_u.as_str()+" [AU]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2546,7 +2631,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_f(M): \u{03BC} = ".to_string()+log_f_m_mean.as_str()+ "; \u{03C3} = "+log_f_m_std.as_str()+" [Msol]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2554,14 +2639,14 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "log_f(M):  L-CL= ".to_string()+log_f_m_l.as_str()+ "; U-CL = "+log_f_m_u.as_str()+" [Msol]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap_section;
     root.draw(&Text::new(
         "Regression Performance".to_string(),
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
     
     row_height += 5;
@@ -2569,7 +2654,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "---------------------------------------".to_string(),
         (1010, row_height+5),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2577,7 +2662,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "runtime = ".to_string()+runtime.as_str()+ " [seconds]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2585,7 +2670,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "niter_ga = ".to_string()+niter_ga.as_str()+" [generations] of "+population.as_str()+ " [population]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2593,7 +2678,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "niter_lm = ".to_string()+niter_lm.as_str()+" [jacobian updates]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
     row_height += gap;
@@ -2601,13 +2686,13 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     root.draw(&Text::new(
         "niter_hj = ".to_string()+niter_hj.as_str()+" [exploratory moves]",
         (1010, row_height),
-        ("sans-serif", 12).into_font().color(&BLACK),
+        ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
 
 }
 
 //Function for execution logic of a single radial velocity data file.
-fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
+fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>, String> {
     let starttime = Instant::now();
     let rundate = Local::now();
 
@@ -2620,6 +2705,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     let tolerance: f64 = f64::EPSILON * cli.get_one::<f64>("tolerance").unwrap().to_owned();
     let halleys_max_iter: usize = cli.get_one::<usize>("halleys_maximum_iterations").unwrap().to_owned();
     let rv_err_weights: bool = cli.get_one::<bool>("radial_velocity_error_weights").unwrap().to_owned();
+    let random_seed: u64 = cli.get_one::<u64>("random_seed").unwrap().to_owned();
     let population: usize = cli.get_one::<usize>("genetic_algorithm_population").unwrap().to_owned();
     let gls_trust_power: f64 = cli.get_one::<f64>("generalized_lomb_scargle_trust_power").unwrap().to_owned();
     let gls_trust_logfap = cli.get_one::<f64>("generalized_lomb_scargle_trust_logfap").unwrap().to_owned();
@@ -2683,7 +2769,27 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     indices.sort_by(|&i1, &i2| time[i1].total_cmp(&time[i2]));
 
     let nobs: usize = rv.len();
-    let mut dof: usize = nobs - 6;
+    
+    let mut nfix: usize = 0;
+
+    if cli.contains_id("fix_P") {
+        nfix+=1;
+    }
+    if cli.contains_id("fix_e") {
+        nfix+=1;
+    }
+    if cli.contains_id("fix_w") {
+        nfix+=1;
+    }
+    if cli.contains_id("fix_M0") {
+        nfix+=1;
+    }
+
+    if nobs <= (6 - nfix) {
+        return Err(format!("{rv_filename}: Has dof < 1 and can't be fit..."));
+    }
+
+    let dof: usize = nobs + nfix - 6;
 
     for i in 0..nobs {
         time[i] = time_o[indices[i]];
@@ -2695,21 +2801,12 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     if  !rv_err_weights &&  (ncols > 2) {
         weights = Array1::<f64>::ones(nobs);
     }
+    let tref: f64 = (weights.clone()*time.clone()).sum()/weights.clone().sum();
+
 
     let (bounds,ps_nyq_per): ([(f64,f64);4],f64) = derive_bounds(&time,cli);
 
-    if cli.contains_id("fix_P") {
-        dof-=1;
-    }
-    if cli.contains_id("fix_e") {
-        dof-=1;
-    }
-    if cli.contains_id("fix_w") {
-        dof-=1;
-    }
-    if cli.contains_id("fix_M0") {
-        dof-=1;
-    }
+    let mut rng = StdRng::seed_from_u64(random_seed);
 
     let mut time_coeff: f64 = 86400.0;
     let mut rv_coeff: f64 = 1e5;
@@ -2744,33 +2841,40 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     let wvector: DVector<f64> = DVector::from_row_slice(weights.as_slice().unwrap());
     let wmatrix: DMatrix<f64> = DMatrix::from_diagonal(&wvector);
 
-    let (orbit_param_ga, _, niter_ga, niter_lm, gls_period, gls_power, gls_logfap): ([f64;6],f64, usize, usize, f64, f64, f64) = genetic_algorithm(&time, &rv, &weights, bounds, name.clone(), export_ls, export_ga, export_lm, cli);
+    let (orbit_param_ga, _, niter_ga, niter_lm, gls_period, gls_power, gls_logfap): ([f64;6],f64, usize, usize, f64, f64, f64) = genetic_algorithm(&time, &rv, &weights, bounds, name.clone(), export_ls, export_ga, export_lm, &mut rng, cli);
 
     let (orbit_param_hj, score_hj, niter_hj): ([f64;6], f64, usize) = hooke_jeeves(&time, &rv, &weights, orbit_param_ga, bounds, name.clone(), export_hj, cli);
-    let jcbn_hj: DMatrix<f64> = jacobian(&time, orbit_param_hj, tolerance, halleys_max_iter);
+    let model_rv_hj: Array1<f64> = rv_curve_model2(&time, tref, orbit_param_hj, tolerance, halleys_max_iter);
+    
+    let jcbn_hj: DMatrix<f64> = jacobian(&time, tref, orbit_param_hj, tolerance, halleys_max_iter);
     let hess_hj = jcbn_hj.transpose() * wmatrix.clone() * jcbn_hj.clone();
     let (cov_hj, _): (DMatrix<f64>, usize) = covariance_matrix(&hess_hj, tolerance);
-    let uncertainties_hj: [f64;6] = [round_f64(cov_hj[(0,0)].sqrt(), decimals),round_f64(cov_hj[(1,1)].sqrt(), decimals),round_f64(cov_hj[(2,2)].sqrt(), decimals),round_f64(cov_hj[(3,3)].sqrt(), decimals),round_f64(cov_hj[(4,4)].sqrt(), decimals),round_f64(cov_hj[(5,5)].sqrt(), decimals)];
+    
+    let mut uncertainties_hj: [f64;6] = [cov_hj[(0,0)].sqrt(),cov_hj[(1,1)].sqrt(),cov_hj[(2,2)].sqrt(),cov_hj[(3,3)].sqrt(),cov_hj[(4,4)].sqrt(),cov_hj[(5,5)].sqrt()];
+    uncertainties_hj = uncertainties_hj.map(|u| u * ((&weights * (&rv - &model_rv_hj).mapv(|r| r * r)).sum() / (dof as f64)).sqrt());
 
-    let (orbit_param, _, mh): ([f64;6], f64, [f64;36]) = metropolis_hastings(&time, &rv, &weights, orbit_param_hj, uncertainties_hj, score_hj, asini_coeff, bmf_coeff, bounds, name.clone(), export_mh, cli);
-    let ncycles: f64 = round_f64((time[nobs-1] - time[0])/orbit_param[0], decimals);
-    let model_rv: Array1<f64> = rv_curve_model2(&time, orbit_param, tolerance, halleys_max_iter);
+    let (orbit_param, _, mh): ([f64;6], f64, [f64;36]) = metropolis_hastings(&time, &rv, &weights, orbit_param_hj, uncertainties_hj, score_hj, asini_coeff, bmf_coeff, bounds, name.clone(), export_mh, &mut rng, cli);    
+    let model_rv: Array1<f64> = rv_curve_model2(&time, tref, orbit_param, tolerance, halleys_max_iter);
 
-    let jcbn: DMatrix<f64> = jacobian(&time, orbit_param, tolerance, halleys_max_iter);
+    let jcbn: DMatrix<f64> = jacobian(&time, tref, orbit_param, tolerance, halleys_max_iter);
     let hess = jcbn.transpose() * wmatrix.clone() * jcbn.clone();
     let (cov, nevs): (DMatrix<f64>, usize) = covariance_matrix(&hess, tolerance);
-    let uncertainties: [f64;6] = [round_f64(cov[(0,0)].sqrt(), decimals),round_f64(cov[(1,1)].sqrt(), decimals),round_f64(cov[(2,2)].sqrt(), decimals),round_f64(cov[(3,3)].sqrt(), decimals),round_f64(cov[(4,4)].sqrt(), decimals),round_f64(cov[(5,5)].sqrt(), decimals)];
+    
+    let mut uncertainties: [f64;6] = [cov[(0,0)].sqrt(),cov[(1,1)].sqrt(),cov[(2,2)].sqrt(),cov[(3,3)].sqrt(),cov[(4,4)].sqrt(),cov[(5,5)].sqrt()];
+    uncertainties = uncertainties.map(|u| u * ((&weights * (&rv - &model_rv).mapv(|r| r * r)).sum() / (dof as f64)).sqrt());
 
-    let t0: f64 = round_f64(orbit_param[0]*orbit_param[3]/(2.0*PI), decimals);
-    let t0_err: f64 = round_f64(t0_sigf(orbit_param[0],uncertainties[0],orbit_param[3],uncertainties[3]), decimals);
+    let ncycles: f64 = round_f64((time[nobs-1] - time[0])/orbit_param[0], decimals);
+
+    let t0: f64 = tref - orbit_param[0]*orbit_param[3]/(2.0*PI);
+    let t0_err: f64 = t0_sigf(orbit_param[0],uncertainties[0],orbit_param[3],uncertainties[3]);
 
     let asini: f64 = asini_coeff*(orbit_param[0]*orbit_param[4])/(2.0*PI)*(1.0-orbit_param[1]).sqrt() / AU_CGS;
-    let log_asini: f64 = round_f64(asini.log10(), decimals);
-    let log_asini_err: f64 = round_f64(asini_sigf(orbit_param[0],uncertainties[0],orbit_param[1],uncertainties[1],orbit_param[4],uncertainties[4])/asini/10.0_f64.ln(), decimals);
+    let log_asini: f64 = asini.log10();
+    let log_asini_err: f64 = asini_sigf(orbit_param[0],uncertainties[0],orbit_param[1],uncertainties[1],orbit_param[4],uncertainties[4])/asini/10.0_f64.ln();
 
     let f_m: f64 = bmf_coeff*(orbit_param[0]*orbit_param[4].powf(3.0))/(2.0*PI*G_CGS)*(1.0 - orbit_param[1].powf(2.0)).powf(1.5) / MSUN_CGS;
-    let log_f_m: f64 = round_f64(f_m.log10(), decimals);
-    let log_f_m_err: f64 = round_f64(f_m_sigf(orbit_param[0],uncertainties[0],orbit_param[1],uncertainties[1],orbit_param[4],uncertainties[4])/f_m/10.0_f64.ln(), decimals);
+    let log_f_m: f64 = f_m.log10();
+    let log_f_m_err: f64 = f_m_sigf(orbit_param[0],uncertainties[0],orbit_param[1],uncertainties[1],orbit_param[4],uncertainties[4])/f_m/10.0_f64.ln();
     
     let rv_res: Array1<f64> = rv.clone()-model_rv.clone();
 
@@ -2782,8 +2886,8 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
 
     if nobs >= 5 {
         let lf_result = lilliefors(rv_res.clone()).unwrap();
-        lf_d = round_f64(lf_result.statistic, decimals);
-        lf_logp = round_f64(lf_result.p_value.log10(), decimals);
+        lf_d = lf_result.statistic;
+        lf_logp = lf_result.p_value.log10();
     }
 
     let mut ad_a2:f64 = f64::NAN;
@@ -2791,15 +2895,15 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
 
     if nobs >= 8 {
         let ad_result = anderson_darling(rv_res.clone()).unwrap();
-        ad_a2 = round_f64(ad_result.statistic, decimals);
-        ad_logp = round_f64(ad_result.p_value.log10(), decimals);
+        ad_a2 = ad_result.statistic;
+        ad_logp = ad_result.p_value.log10();
     }
 
     let sw_result = shapiro_wilk(rv_res.clone()).unwrap();
-    let sw_w = round_f64(sw_result.statistic, decimals);
-    let sw_logp = round_f64(sw_result.p_value.log10(), decimals);
+    let sw_w = sw_result.statistic;
+    let sw_logp = sw_result.p_value.log10();
 
-    let dw_c: f64 = round_f64(durbin_watson_correlation(&rv_res),decimals);
+    let dw_c: f64 = durbin_watson_correlation(&rv_res);
 
     let rv_res_med: f64 = if nobs % 2 == 0 {
        (rv_res[rv_res_indices[nobs/2 - 1]] + rv_res[rv_res_indices[nobs/2]])/2.0
@@ -2811,19 +2915,33 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     let rv_res_mean: f64 = rv_res.sum()/(nobs as f64);
 
     let rss: f64 = (rv_res.clone()).powf(2.0).sum();
-    let rms: f64 = round_f64((rss/(nobs as f64)).sqrt(), decimals);
-    let skew: f64 = round_f64(3.0 * (rv_res_mean - rv_res_med)/rms, decimals);
+    let rms: f64 = (rss/(nobs as f64)).sqrt();
+    let skew: f64 = 3.0 * (rv_res_mean - rv_res_med)/rms;
     let mut rms_dof: f64 = f64::NAN;
     let mut skew_dof: f64 = f64::NAN;
     let mut chi2_n: f64 = f64::NAN;
     let mut chi2_dof: f64 = f64::NAN;
-    let drvm: f64 = round_f64(rv.iter().max_by(|a, b| a.total_cmp(b)).unwrap() - rv.iter().min_by(|a, b| a.total_cmp(b)).unwrap(),decimals);
+    let drvm: f64 = rv.iter().max_by(|a, b| a.total_cmp(b)).unwrap() - rv.iter().min_by(|a, b| a.total_cmp(b)).unwrap();
+
+    let rv_lin: [f64;2] = lin_params(&time,&rv,&weights);
+    let rv_lin_model = rv_lin[0]*time.clone() + rv_lin[1];
     
-    let accel_lin: [f64;2] = lin_params(&time,&rv_res,&weights,decimals); 
+    let kf = (nobs - dof + 1) as f64;
+    
+    let lin_aicc: f64 = 6.0 - 2.0*lnlikelihood(&rv, &rv_lin_model, &weights) + 24.0/((nobs as f64) - 4.0);
+    let lin_bic: f64 = 3.0*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &rv_lin_model, &weights);
+
+    let mut rv_aicc = f64::NAN;
+    if dof >= 3 {
+        rv_aicc = 2.0*kf - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*kf*(kf + 1.0)/((dof as f64) - 2.0);
+    }   
+    let rv_bic: f64 = kf*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &model_rv, &weights);
+    
+    let accel_lin: [f64;2] = lin_params(&time,&rv_res,&weights); 
     let accel_res: Array1<f64> = rv_res.clone() - (accel_lin[0]*time.clone() + accel_lin[1]);
     let accel_rss: f64 = (accel_res.clone()).powf(2.0).sum();
     let accel_rms: f64 = (accel_rss/(nobs as f64)).sqrt();
-    let accel_snr: f64 = round_f64(accel_lin[0]/accel_rms * (time[nobs -1] - time[0]), decimals);
+    let accel_snr: f64 = accel_lin[0]/accel_rms * (time[nobs -1] - time[0]);
 
     if export_r {
         let residual_directory_exists: bool = Path::new((output_directory.clone() +  "/residuals").as_str()).is_dir();
@@ -2861,13 +2979,13 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     }
 
     if dof > 0 {
-        rms_dof = round_f64((rss/(dof as f64)).sqrt(), decimals);
-        skew_dof = round_f64(3.0 * (rv_res_mean - rv_res_med)/rms_dof, decimals);
+        rms_dof = (rss/(dof as f64)).sqrt();
+        skew_dof = 3.0 * (rv_res_mean - rv_res_med)/rms_dof;
     }
     if has_errors {
-        chi2_n = round_f64(((rv.clone() - model_rv.clone())/rv_err.clone()).powf(2.0).sum()/(nobs as f64), decimals);
+        chi2_n = ((rv.clone() - model_rv.clone())/rv_err.clone()).powf(2.0).sum()/(nobs as f64);
         if dof > 0 {
-            chi2_dof = round_f64(((rv.clone() - model_rv.clone())/rv_err.clone()).powf(2.0).sum()/(dof as f64), decimals);
+            chi2_dof = ((rv.clone() - model_rv.clone())/rv_err.clone()).powf(2.0).sum()/(dof as f64);
         }
     }
 
@@ -2878,14 +2996,14 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     for n in 0..indices.len() {
         phase[n] = phase_o[indices[n]]
     }
-    let mut mpg: f64 = round_f64(1.0 + phase[0] - phase[nobs-1], decimals);
+    let mut mpg: f64 = 1.0 + phase[0] - phase[nobs-1];
     for n in 0..(phase.len()-1) {
         if phase[n+1] - phase[n] > mpg {
-            mpg = round_f64(phase[n+1] - phase[n], decimals);
+            mpg = phase[n+1] - phase[n];
         }
     }
 
-    let runtime: f64 = round_f64(starttime.elapsed().as_secs_f64(), decimals);
+    let runtime: f64 = starttime.elapsed().as_secs_f64();
 
     let mut result = IndexMap::new();
 
@@ -2895,9 +3013,9 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     result.insert(String::from("runtime"), runtime.to_string());
     result.insert(String::from("nobs"), nobs.to_string());
     result.insert(String::from("dof"), dof.to_string());
-    result.insert(String::from("gls_period"), gls_period.to_string());
-    result.insert(String::from("gls_power"), gls_power.to_string());
-    result.insert(String::from("gls_logfap"), gls_logfap.to_string());
+    result.insert(String::from("gls_period"), round_f64(gls_period, decimals).to_string());
+    result.insert(String::from("gls_power"), round_f64(gls_power, decimals).to_string());
+    result.insert(String::from("gls_logfap"), round_f64(gls_logfap, decimals).to_string());
     result.insert(String::from("population"), population.to_string());
     result.insert(String::from("niter_ga"), niter_ga.to_string());
     result.insert(String::from("niter_lm"), niter_lm.to_string());
@@ -2905,83 +3023,85 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     result.insert(String::from("chns"), chains.to_string());
     result.insert(String::from("chn_smpls"), chain_samples.to_string());
     result.insert(String::from("conf_lvl"), confidence_level.to_string());
-    result.insert(String::from("ps_nyq_per"), ps_nyq_per.to_string());
+    result.insert(String::from("ps_nyq_per"), round_f64(ps_nyq_per, decimals).to_string());
     result.insert(String::from("ncycles"), ncycles.to_string());
-    result.insert(String::from("drvm"), drvm.to_string());
-    result.insert(String::from("mpg"), mpg.to_string());
+    result.insert(String::from("drvm"), round_f64(drvm, decimals).to_string());
+    result.insert(String::from("mpg"), round_f64(mpg, decimals).to_string());
     result.insert(String::from("neg_eig_vals"), nevs.to_string());
-    result.insert(String::from("P"), orbit_param[0].to_string());
-    result.insert(String::from("P_err"), uncertainties[0].to_string());
-    result.insert(String::from("P_mean"), mh[0].to_string());
-    result.insert(String::from("P_std"), mh[1].to_string());
-    result.insert(String::from("P_l"), mh[2].to_string());
-    result.insert(String::from("P_u"), mh[3].to_string());
-    result.insert(String::from("e"), orbit_param[1].to_string());
-    result.insert(String::from("e_err"), uncertainties[1].to_string());
-    result.insert(String::from("e_mean"), mh[4].to_string());
-    result.insert(String::from("e_std"), mh[5].to_string());
-    result.insert(String::from("e_l"), mh[6].to_string());
-    result.insert(String::from("e_u"), mh[7].to_string());
-    result.insert(String::from("w"), orbit_param[2].to_string());
-    result.insert(String::from("w_err"), uncertainties[2].to_string());
-    result.insert(String::from("w_mean"), mh[8].to_string());
-    result.insert(String::from("w_std"), mh[9].to_string());
-    result.insert(String::from("w_l"), mh[10].to_string());
-    result.insert(String::from("w_u"), mh[11].to_string());
-    result.insert(String::from("M0"), orbit_param[3].to_string());
-    result.insert(String::from("M0_err"), uncertainties[3].to_string());
-    result.insert(String::from("M0_mean"), mh[12].to_string());
-    result.insert(String::from("M0_std"), mh[13].to_string());
-    result.insert(String::from("M0_l"), mh[14].to_string());
-    result.insert(String::from("M0_u"), mh[15].to_string());
-    result.insert(String::from("K"), orbit_param[4].to_string());
-    result.insert(String::from("K_err"), uncertainties[4].to_string());
-    result.insert(String::from("K_mean"), mh[16].to_string());
-    result.insert(String::from("K_std"), mh[17].to_string());
-    result.insert(String::from("K_l"), mh[18].to_string());
-    result.insert(String::from("K_u"), mh[19].to_string());
-    result.insert(String::from("v0"), orbit_param[5].to_string());
-    result.insert(String::from("v0_err"), uncertainties[5].to_string());
-    result.insert(String::from("v0_mean"), mh[20].to_string());
-    result.insert(String::from("v0_std"), mh[21].to_string());
-    result.insert(String::from("v0_l"), mh[22].to_string());
-    result.insert(String::from("v0_u"), mh[23].to_string());
-    result.insert(String::from("t0"), t0.to_string());
-    result.insert(String::from("t0_err"), t0_err.to_string());
-    result.insert(String::from("t0_mean"), mh[24].to_string());
-    result.insert(String::from("t0_std"), mh[25].to_string());
-    result.insert(String::from("t0_l"), mh[26].to_string());
-    result.insert(String::from("t0_u"), mh[27].to_string());
-    result.insert(String::from("log_asini"), log_asini.to_string());    
-    result.insert(String::from("log_asini_err"), log_asini_err.to_string());   
-    result.insert(String::from("log_asini_mean"), mh[28].to_string());
-    result.insert(String::from("log_asini_std"), mh[29].to_string());
-    result.insert(String::from("log_asini_l"), mh[30].to_string());
-    result.insert(String::from("log_asini_u"), mh[31].to_string());  
-    result.insert(String::from("log_f_M"), log_f_m.to_string());    
-    result.insert(String::from("log_f_M_err"), log_f_m_err.to_string());
-    result.insert(String::from("log_f_M_mean"), mh[32].to_string());
-    result.insert(String::from("log_f_M_std"), mh[33].to_string());
-    result.insert(String::from("log_f_M_l"), mh[34].to_string());
-    result.insert(String::from("log_f_M_u"), mh[35].to_string());
-    result.insert(String::from("rms"), rms.to_string());
-    result.insert(String::from("rms_dof"), rms_dof.to_string());
-    result.insert(String::from("skew"), skew.to_string());
-    result.insert(String::from("skew_dof"), skew_dof.to_string());
-    result.insert(String::from("chi2_n"), chi2_n.to_string());
-    result.insert(String::from("chi2_dof"), chi2_dof.to_string());
-    result.insert(String::from("lf_D"), lf_d.to_string());
-    result.insert(String::from("lf_logp"), lf_logp.to_string());
-    result.insert(String::from("ad_A2"), ad_a2.to_string());
-    result.insert(String::from("ad_logp"), ad_logp.to_string());
-    result.insert(String::from("sw_W"), sw_w.to_string());
-    result.insert(String::from("sw_logp"), sw_logp.to_string());
-    result.insert(String::from("dw_C"), dw_c.to_string());
-    result.insert(String::from("accel_snr"), accel_snr.to_string());
+    result.insert(String::from("P"), round_f64(orbit_param[0], decimals).to_string());
+    result.insert(String::from("P_err"), round_f64(uncertainties[0], decimals).to_string());
+    result.insert(String::from("P_mean"), round_f64(mh[0], decimals).to_string());
+    result.insert(String::from("P_std"), round_f64(mh[1], decimals).to_string());
+    result.insert(String::from("P_l"), round_f64(mh[2], decimals).to_string());
+    result.insert(String::from("P_u"), round_f64(mh[3], decimals).to_string());
+    result.insert(String::from("e"), round_f64(orbit_param[1], decimals).to_string());
+    result.insert(String::from("e_err"), round_f64(uncertainties[1], decimals).to_string());
+    result.insert(String::from("e_mean"), round_f64(mh[4], decimals).to_string());
+    result.insert(String::from("e_std"), round_f64(mh[5], decimals).to_string());
+    result.insert(String::from("e_l"), round_f64(mh[6], decimals).to_string());
+    result.insert(String::from("e_u"), round_f64(mh[7], decimals).to_string());
+    result.insert(String::from("w"), round_f64(orbit_param[2], decimals).to_string());
+    result.insert(String::from("w_err"), round_f64(uncertainties[2], decimals).to_string());
+    result.insert(String::from("w_mean"), round_f64(mh[8], decimals).to_string());
+    result.insert(String::from("w_std"), round_f64(mh[9], decimals).to_string());
+    result.insert(String::from("w_l"), round_f64(mh[10], decimals).to_string());
+    result.insert(String::from("w_u"), round_f64(mh[11], decimals).to_string());
+    result.insert(String::from("M0"), round_f64(orbit_param[3], decimals).to_string());
+    result.insert(String::from("M0_err"), round_f64(uncertainties[3], decimals).to_string());
+    result.insert(String::from("M0_mean"), round_f64(mh[12], decimals).to_string());
+    result.insert(String::from("M0_std"), round_f64(mh[13], decimals).to_string());
+    result.insert(String::from("M0_l"), round_f64(mh[14], decimals).to_string());
+    result.insert(String::from("M0_u"), round_f64(mh[15], decimals).to_string());
+    result.insert(String::from("K"), round_f64(orbit_param[4], decimals).to_string());
+    result.insert(String::from("K_err"), round_f64(uncertainties[4], decimals).to_string());
+    result.insert(String::from("K_mean"), round_f64(mh[16], decimals).to_string());
+    result.insert(String::from("K_std"), round_f64(mh[17], decimals).to_string());
+    result.insert(String::from("K_l"), round_f64(mh[18], decimals).to_string());
+    result.insert(String::from("K_u"), round_f64(mh[19], decimals).to_string());
+    result.insert(String::from("v0"), round_f64(orbit_param[5], decimals).to_string());
+    result.insert(String::from("v0_err"), round_f64(uncertainties[5], decimals).to_string());
+    result.insert(String::from("v0_mean"), round_f64(mh[20], decimals).to_string());
+    result.insert(String::from("v0_std"), round_f64(mh[21], decimals).to_string());
+    result.insert(String::from("v0_l"), round_f64(mh[22], decimals).to_string());
+    result.insert(String::from("v0_u"), round_f64(mh[23], decimals).to_string());
+    result.insert(String::from("t0"), round_f64(t0, decimals).to_string());
+    result.insert(String::from("t0_err"), round_f64(t0_err, decimals).to_string());
+    result.insert(String::from("t0_mean"), round_f64(mh[24], decimals).to_string());
+    result.insert(String::from("t0_std"), round_f64(mh[25], decimals).to_string());
+    result.insert(String::from("t0_l"), round_f64(mh[26], decimals).to_string());
+    result.insert(String::from("t0_u"), round_f64(mh[27], decimals).to_string());
+    result.insert(String::from("log_asini"), round_f64(log_asini, decimals).to_string());    
+    result.insert(String::from("log_asini_err"), round_f64(log_asini_err, decimals).to_string());   
+    result.insert(String::from("log_asini_mean"), round_f64(mh[28], decimals).to_string());
+    result.insert(String::from("log_asini_std"), round_f64(mh[29], decimals).to_string());
+    result.insert(String::from("log_asini_l"), round_f64(mh[30], decimals).to_string());
+    result.insert(String::from("log_asini_u"), round_f64(mh[31], decimals).to_string());  
+    result.insert(String::from("log_f_M"), round_f64(log_f_m, decimals).to_string());    
+    result.insert(String::from("log_f_M_err"), round_f64(log_f_m_err, decimals).to_string());
+    result.insert(String::from("log_f_M_mean"), round_f64(mh[32], decimals).to_string());
+    result.insert(String::from("log_f_M_std"), round_f64(mh[33], decimals).to_string());
+    result.insert(String::from("log_f_M_l"), round_f64(mh[34], decimals).to_string());
+    result.insert(String::from("log_f_M_u"), round_f64(mh[35], decimals).to_string());
+    result.insert(String::from("rms"), round_f64(rms, decimals).to_string());
+    result.insert(String::from("rms_dof"), round_f64(rms_dof, decimals).to_string());
+    result.insert(String::from("skew"), round_f64(skew, decimals).to_string());
+    result.insert(String::from("skew_dof"), round_f64(skew_dof, decimals).to_string());
+    result.insert(String::from("chi2_n"), round_f64(chi2_n, decimals).to_string());
+    result.insert(String::from("chi2_dof"), round_f64(chi2_dof, decimals).to_string());
+    result.insert(String::from("lf_D"), round_f64(lf_d, decimals).to_string());
+    result.insert(String::from("lf_logp"), round_f64(lf_logp, decimals).to_string());
+    result.insert(String::from("ad_A2"), round_f64(ad_a2, decimals).to_string());
+    result.insert(String::from("ad_logp"), round_f64(ad_logp, decimals).to_string());
+    result.insert(String::from("sw_W"), round_f64(sw_w, decimals).to_string());
+    result.insert(String::from("sw_logp"), round_f64(sw_logp, decimals).to_string());
+    result.insert(String::from("dw_C"), round_f64(dw_c, decimals).to_string());
+    result.insert(String::from("accel_snr"), round_f64(accel_snr, decimals).to_string());
+    result.insert(String::from("del_aicc"), round_f64(lin_aicc-rv_aicc, decimals).to_string());
+    result.insert(String::from("del_bic"), round_f64(lin_bic-rv_bic, decimals).to_string());
 
     if export_p {
         let gls: bool = (gls_power >= gls_trust_power) && (gls_logfap <= gls_trust_logfap) && ((time[nobs-1] - time[0]) >= 1.25*gls_period);
-        plot_rv_curve(&time, &rv, &rv_err, &rv_res, &result, rundate_string, has_errors, gls, cli);
+        plot_rv_curve(&time, &rv, &rv_err, &rv_res, &weights, &result, rundate_string, has_errors, gls, cli);
     }
 
     println!("\n");
@@ -2992,7 +3112,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> IndexMap<String, String> {
     }
     println!("\n");
 
-    result
+    Ok(result)
 }
 
 //The "main" function of the code, which handles intialization of command-line options. 
@@ -3086,6 +3206,14 @@ fn main() {
         .help("Use radial velocity errors for score weighting.")
     )
     .arg(
+        Arg::new("random_seed")
+        .value_parser(value_parser!(u64))
+        .visible_alias("r")
+        .long("random_seed")
+        .default_value("42")
+        .help("Random seed for reproducing orbit fits.")
+    )
+    .arg(
         Arg::new("exposure_time_minutes")
         .value_parser(value_parser!(f64))
         .visible_alias("expt_min")
@@ -3114,7 +3242,7 @@ fn main() {
         .value_parser(value_parser!(usize))
         .visible_alias("dec")
         .long("decimals")
-        .default_value("5")
+        .default_value("8")
         .help("Decimal places used for floating-point numbers.")
     )
     .arg(
@@ -3229,7 +3357,7 @@ fn main() {
         .visible_alias("gls_tlogfap")
         .long("generalized_lomb_scargle_trust_logfap")
         .allow_hyphen_values(true)
-        .default_value("-4.0")
+        .default_value("-3.0")
         .help("Highest log false-alarm probability for acceptable periodogram period.")
     )
     .arg(
@@ -3411,7 +3539,10 @@ fn main() {
 
     if cli.contains_id("input_file") {
         let input_filename: &str = cli.get_one::<String>("input_file").unwrap().as_str();
-        let result = exec(input_filename,&cli);
+        let result = exec(input_filename,&cli).unwrap_or_else(|err| {
+            eprintln!("{err}");
+            process::exit(1);
+        });
 
         if export_s {
             let solution_table_exists = Path::new((output_directory.clone() + "/" + solution_table).as_str()).try_exists();
@@ -3447,7 +3578,7 @@ fn main() {
 
         let input_filenames: Vec<String> = list_reader.lines().collect::<Result<_, _>>().unwrap();
 
-        let results: Vec<IndexMap<String, String>> = input_filenames.par_iter().map(|input_filename| exec(input_filename.as_str(),&cli)).collect();
+        let results: Vec<IndexMap<String, String>> = input_filenames.par_iter().filter_map(|input_filename| exec(input_filename.as_str(),&cli).map_err(|e| eprintln!("{e}")).ok()).collect();
         
         if export_s {
             let solution_table_exists = Path::new((output_directory.clone() + "/" + solution_table).as_str()).try_exists();
