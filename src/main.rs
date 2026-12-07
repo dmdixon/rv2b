@@ -3361,14 +3361,6 @@ fn main() {
         .help("Highest log false-alarm probability for acceptable periodogram period.")
     )
     .arg(
-        Arg::new("generalized_lomb_scargle_trust_period_fraction")
-        .value_parser(value_parser!(f64))
-        .visible_alias("gls_tpf")
-        .long("generalized_lomb_scargle_trust_period_fraction")
-        .default_value("0.05")
-        .help("Fraction of adopted periodogram period the Genetic Algorithmm searches around.")
-    )
-    .arg(
         Arg::new("halleys_maximum_iterations")
         .value_parser(value_parser!(usize))
         .visible_alias("hall_max_iter")
