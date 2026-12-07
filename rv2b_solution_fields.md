@@ -73,12 +73,12 @@
 | log_asini_std | Standard deviation of the log of projected semi-major axis posterior. |
 | log_asini_l | Lower bound for the log of projected semi-major axis posterior confidence level. |
 | log_asini_u | Upper bound for the log of projected semi-major axis posterior confidence level. |
-| log_f_m | Best-fit for the log of the binary mass function in solar masses. |
-| log_f_m_err | Hessian uncertainty for the log of the binary mass function. |
-| log_f_m_mean | Mean of the log of the binary mass function posterior. |
-| log_f_m_std | Standard deviation of the log of the binary mass function posterior. |
-| log_f_m_l | Lower bound for the log of the binary mass function posterior confidence level. |
-| log_f_m_u | Upper bound for the log of the binary mass function posterior confidence level. |
+| log_f_M | Best-fit for the log of the binary mass function in solar masses. |
+| log_f_M_err | Hessian uncertainty for the log of the binary mass function. |
+| log_f_M_mean | Mean of the log of the binary mass function posterior. |
+| log_f_M_std | Standard deviation of the log of the binary mass function posterior. |
+| log_f_M_l | Lower bound for the log of the binary mass function posterior confidence level. |
+| log_f_M_u | Upper bound for the log of the binary mass function posterior confidence level. |
 | rms | Root mean square of radial velocity residuals. |
 | rms_dof | Root mean square of radial velocity residuals adjusted for degrees of freedom. |
 | skew | Skew of radial velocity residuals. |
