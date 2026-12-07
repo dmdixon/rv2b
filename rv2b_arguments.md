@@ -17,6 +17,7 @@
 --named_columns | | -n | Presence of radial velocity data file(s) column names. | false | |
 | --comment | | -c | Start of line comment character in the radial velocity data file(s). | # | |
 | --radial_velocity_error_weights | | -w | Use radial velocity errors for score weighting. | true | Will run as false if RV data has no errors. |
+| --random_seed | | -r | Random seed for reproducing orbit fits. | 42 | |
 | --exposure_time_minutes | --expt_min | | Time cost for completing an observation and starting a new one in minutes. | 10 |
 | --pseudo_nyquist_limit | --ps_nyq_lim | | Limit minimum orbital period by pseudo-Nyquist limit. | true | Minimum time spacing is used to define pseudo-Nyquist limit. |
 | --baseline_limit | --base_lim | | Limit maximum orbital period by observational baseline. | true | | 
@@ -38,7 +39,6 @@
 | --generalized_lomb_scargle_frequencies | --gls_freqs | | Number of periodogram trial frequencies. | 1,000,000 | 
 | --generalized_lomb_scargle_trust_power | --gls_tp | | Lowest normalized peak power needed to constrain Genetic Algorithm. | 0.50 |
 | --generalized_lomb_scargle_trust_logfap | --gls_tlogfap | | Highest log false-alarm probability for acceptable periodogram period. | -4.0 |
-| --generalized_lomb_scargle_trust_fraction | --gls_tf | | Fraction of adopted Lomb-Scargle period the Genetic Algorithm searches around. | 0.05 |
 | --halleys_maximum_iterations | --hall_max_iter | | Maximum number of iterations allowed for Halley's method. | 20 |
 | --genetic_algorithm_population | | -p | Number of orbital samples per Genetic Algorithm generation. | 10,000 |
 | --genetic_algorithm_minimum_generation | | -g | Minimum number of Genetic Algorithm generations. | 100 |
