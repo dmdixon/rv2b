@@ -728,6 +728,7 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
     let decimal_precision: f64 = 10.0_f64.powf(-decimals); 
 
     let params_array_parents: Array1<[f64;4]> = params_array.clone();
+    let sbx_distr_indices_parents: Array1<f64> = sbx_distr_indices.clone();
 
     for n in 0..loop_len {
         index1 = roulette_indices[2*n];
@@ -738,7 +739,7 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
 
         sbx_prob = rng.gen();
 
-        sbx_distr_index_mean = (sbx_distr_indices[index1] + sbx_distr_indices[index2])/2.0;
+        sbx_distr_index_mean = (sbx_distr_indices_parents[index1] + sbx_distr_indices_parents[index2])/2.0;
         if sbx_prob <= 0.5 {
             beta = (2.0*sbx_prob).powf(1.0/(sbx_distr_index_mean + 1.0));
         }
@@ -757,37 +758,40 @@ fn crossover_mutate(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f64>,
             score1 = score_function(rv, &model_rv1, weights);
             score2 = score_function(rv, &model_rv2, weights);
 
+            sbx_distr_indices[2*n] = sbx_distr_index_mean;
+            sbx_distr_indices[2*n+1] = sbx_distr_index_mean;
+
             if score1 < scores_array[index1] && score1 < scores_array[index2] {
-                sbx_distr_indices[index1] = sbx_self_adap_fact*(sbx_distr_indices[index1] + 1.0) - 1.0;
+                sbx_distr_indices[2*n] = sbx_self_adap_fact*(sbx_distr_index_mean + 1.0) - 1.0;
             }
 
             else if score1 > scores_array[index1] && score1 > scores_array[index2] {
-                sbx_distr_indices[index1] = (sbx_distr_index_mean + 1.0)/sbx_self_adap_fact - 1.0;
+                sbx_distr_indices[2*n] = (sbx_distr_index_mean + 1.0)/sbx_self_adap_fact - 1.0;
             }
 
             if score2 < scores_array[index1] && score2 < scores_array[index2] {
-                sbx_distr_indices[index2] = sbx_self_adap_fact*(sbx_distr_index_mean + 1.0) - 1.0;
+                sbx_distr_indices[2*n+1] = sbx_self_adap_fact*(sbx_distr_index_mean + 1.0) - 1.0;
             }
 
             else if score2 > scores_array[index1] && score2 > scores_array[index2] {
-                sbx_distr_indices[index2] = (sbx_distr_index_mean + 1.0)/sbx_self_adap_fact - 1.0;
+                sbx_distr_indices[2*n+1] = (sbx_distr_index_mean + 1.0)/sbx_self_adap_fact - 1.0;
             }
 
-            if sbx_distr_indices[index1] < min_sbx_distr_index {
-                sbx_distr_indices[index1] = min_sbx_distr_index;
+            if sbx_distr_indices[2*n] < min_sbx_distr_index {
+                sbx_distr_indices[2*n] = min_sbx_distr_index;
             }
-            else if sbx_distr_indices[index1] > max_sbx_distr_index {
-                sbx_distr_indices[index1] = max_sbx_distr_index;
-            }
-
-            if sbx_distr_indices[index2] < min_sbx_distr_index {
-                sbx_distr_indices[index2] = min_sbx_distr_index;
-            }
-            else if sbx_distr_indices[index2] > max_sbx_distr_index {
-                sbx_distr_indices[index2] = max_sbx_distr_index;
+            else if sbx_distr_indices[2*n] > max_sbx_distr_index {
+                sbx_distr_indices[2*n] = max_sbx_distr_index;
             }
 
-            sbx_distr_index_mean = (sbx_distr_indices[index1] + sbx_distr_indices[index2])/2.0;
+            if sbx_distr_indices[2*n+1] < min_sbx_distr_index {
+                sbx_distr_indices[2*n+1] = min_sbx_distr_index;
+            }
+            else if sbx_distr_indices[2*n+1] > max_sbx_distr_index {
+                sbx_distr_indices[2*n+1] = max_sbx_distr_index;
+            }
+
+            sbx_distr_index_mean = (sbx_distr_indices[2*n] + sbx_distr_indices[2*n+1])/2.0;
             if sbx_prob <= 0.5 {
                 beta = (2.0*sbx_prob).powf(1.0/(sbx_distr_index_mean + 1.0));
             }
