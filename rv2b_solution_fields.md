@@ -25,6 +25,7 @@
 | drvm | Largest difference in radial velocity measurements.
 | mpg | Largest gap in phase given solution period. |
 | neg_eig_vals | Number of negative eigenvalues for orbit solution Hessian matrix. |
+| tref | Reference time used for model fitting. |
 | P | Best-fit period. |
 | P_err | Hessian uncertainty for period. |
 | P_mean | Mean of period posterior. |
