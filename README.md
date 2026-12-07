@@ -60,7 +60,7 @@ Here is a short checklist one can go through on the RV2B outputs that may explai
 * Very large parameter uncertainties.
 * Very high eccentricity (e > 0.7).
 * Near-circular orbit (e ~ 0).
-* Sparse data sampling of orbital phase (max_phase_gap > 0.3).
+* Sparse data sampling of orbital phase (mpg > 0.3).
 
 To fit simultaneous solutions with multiprocessing, you can use -l to run a file listing the file paths for each RV data file on separate lines. A simple example using the included Latham dataset is the following.
 
@@ -68,6 +68,6 @@ To fit simultaneous solutions with multiprocessing, you can use -l to run a file
 
 **Note:** 15/171 of the Latham targets only have preliminary published solutions due to a lack of data.
 
-By default, all outputs will be saved in a folder called "rv2b_outputs". This includes general solution information, which is by default saved in the "solutions_table.csv" file. The description of the solution table fields can be found in the [RV2B solution fields table](https://github.com/dmdixon/rv2b/blob/main/rv2b_solution_fields.md). Additionally, the solution residuals and a plot of the RV data with the fitted model are saved by default. 
+By default, all outputs will be saved in a folder called "rv2b_outputs". This includes general solution information, which is by default saved in the "rv2b_solutions.csv" file. The description of the solution table fields can be found in the [RV2B solution fields table](https://github.com/dmdixon/rv2b/blob/main/rv2b_solution_fields.md). Additionally, the solution residuals and a plot of the RV data with the fitted model are saved by default. 
 
 See the [RV2B arguments table](https://github.com/dmdixon/rv2b/blob/main/rv2b_arguments.md) or use ./target/release/rv2b -h to learn more about all of the RV2B arguments!
