@@ -94,6 +94,5 @@
 | sw_logp | Log of p-value for Shapiro-Wilk test. |
 | dw_C | Serial Correlation determined by Durbin-Watson statistic. |
 | accel_snr | Slope/rms of residual linear fit multiplied by time span. |
-| accel_snr | Slope/rms of residual linear fit multiplied by time span. |
 | del_aicc | Difference of AICc values between linear fit and Keplerian model. |
 | del_bic | Difference of BIC values between linear fit and Keplerian model. |
