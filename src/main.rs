@@ -247,7 +247,7 @@ fn derive_bounds(time: &Array1<f64>, cli: &ArgMatches) -> ([(f64,f64);4],f64) {
             }
         }
         else {
-            pmax = time[time.len()-1] - time[0];
+            pmax = cli.get_one::<f64>("max_P").unwrap().to_owned();
         }
     }
 
@@ -590,9 +590,9 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
 
         for index in 0..population {
             p_array[index] = p_space_flat[index];
-            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
-            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
-            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
+            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64)+emin)..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
+            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64)+wmin)..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
+            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64)+m0min)..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
 
         }
     }
@@ -600,9 +600,9 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
     else {
         for index in 0..population {
             p_array[index] = 10.0_f64.powf(rng.gen_range(((pmax.log10() - pmin.log10())/(population as f64)*(index as f64))..((pmax.log10() - pmin.log10())/(population as f64)*((index+1) as f64)))+pmin.log10());
-            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64))..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
-            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64))..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
-            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64))..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
+            e_array[index] = rng.gen_range(((emax - emin)/(population as f64)*(index as f64)+emin)..((emax-emin)/(population as f64)*((index+1) as f64))+emin);
+            w_array[index] = rng.gen_range(((wmax - wmin)/(population as f64)*(index as f64)+wmin)..((wmax-wmin)/(population as f64)*((index+1) as f64))+wmin);
+            m0_array[index] = rng.gen_range(((m0max - m0min)/(population as f64)*(index as f64)+m0min)..((m0max-m0min)/(population as f64)*((index+1) as f64))+m0min);
         }
     }
 
@@ -627,6 +627,8 @@ fn init_pop(time: &Array1<f64> , rv: &Array1<f64>, weights: &Array1<f64>, bounds
         }
         params_array[index] = [p_array[index], e_array[index], w_array[index], m0_array[index]];
     }
+
+    bounds_check(&mut params_array, bounds);
 
     (params_array, gls_period, gls_power, gls_logfap)
 }
@@ -1647,7 +1649,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             }
 
             t0_old = tref - p_old*m0_old/(2.0*PI);
-            log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old).sqrt() / AU_CGS).log10();
+            log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old.powf(2.0)).sqrt() / AU_CGS).log10();
             log_f_m_old = (bmf_coeff*(p_old*k_old.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_old.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
 
             model_rv = rv_curve_model2(time, tref, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
@@ -1673,7 +1675,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                     v0_new = v0_old + normal_v0.sample(rng);
 
                     t0_new = tref - p_new*m0_new/(2.0*PI);
-                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
+                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new.powf(2.0)).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
                     model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
@@ -1741,7 +1743,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                     v0_new = v0_old + normal_v0.sample(rng);
 
                     t0_new = tref - p_new*m0_new/(2.0*PI);
-                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
+                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new.powf(2.0)).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
                     model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
@@ -1813,7 +1815,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
             }
 
             t0_old = tref - p_old*m0_old/(2.0*PI);
-            log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old).sqrt() / AU_CGS).log10();
+            log_asini_old = (asini_coeff*(p_old*k_old)/(2.0*PI)*(1.0-e_old.powf(2.0)).sqrt() / AU_CGS).log10();
             log_f_m_old = (bmf_coeff*(p_old*k_old.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_old.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
 
             model_rv = rv_curve_model2(time, tref, [p_old,e_old,w_old,m0_old,k_old,v0_old], tolerance, halleys_max_iter);
@@ -1839,7 +1841,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                     v0_new = v0_old + normal_v0.sample(rng);
 
                     t0_new = tref - p_new*m0_new/(2.0*PI);
-                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
+                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new.powf(2.0)).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
                     model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
@@ -1901,7 +1903,7 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
                     v0_new = v0_old + normal_v0.sample(rng);
 
                     t0_new = tref - p_new*m0_new/(2.0*PI);
-                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new).sqrt() / AU_CGS).log10();
+                    log_asini_new = (asini_coeff*(p_new*k_new)/(2.0*PI)*(1.0-e_new.powf(2.0)).sqrt() / AU_CGS).log10();
                     log_f_m_new = (bmf_coeff*(p_new*k_new.powf(3.0))/(2.0*PI*G_CGS)*(1.0 - e_new.powf(2.0)).powf(1.5) / MSUN_CGS).log10();
                 
                     model_rv = rv_curve_model2(time, tref, [p_new,e_new,w_new,m0_new,k_new,v0_new], tolerance, halleys_max_iter);
@@ -1987,23 +1989,47 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     log_asini_array.sort_by(|a, b| a.total_cmp(b));
     log_f_m_array.sort_by(|a, b| a.total_cmp(b));
 
+    let mut w_stat_array = w_array.clone();
+    let mut m0_stat_array = m0_array.clone();
+    let mut t0_stat_array = m0_array.clone();
+
+    for n in 0..n_orbit_samples {
+        if w_stat_array[n] < best_orbit_param[2] - 180.0 {
+            w_stat_array[n] += 360.0;
+        }
+
+        else if w_stat_array[n] > best_orbit_param[2] + 180.0 {
+            w_stat_array[n] -= 360.0;
+        }
+
+        if m0_stat_array[n] < best_orbit_param[3] - 180.0 {
+            m0_stat_array[n] += 360.0;
+        }
+
+        else if m0_stat_array[n] > best_orbit_param[3] + 180.0 {
+            m0_stat_array[n] -= 360.0;
+        }
+
+        t0_stat_array[n] = tref - p_array[n]*m0_stat_array[n]/(2.0*PI);
+    }
+
     let p_mean: f64 = p_array.iter().sum::<f64>()/(p_array.len() as f64);
     let e_mean: f64 = e_array.iter().sum::<f64>()/(e_array.len() as f64);
-    let w_mean: f64 = w_array.iter().sum::<f64>()/(w_array.len() as f64);
-    let m0_mean: f64 = m0_array.iter().sum::<f64>()/(m0_array.len() as f64);
+    let w_mean: f64 = w_stat_array.iter().sum::<f64>()/(w_array.len() as f64);
+    let m0_mean: f64 = m0_stat_array.iter().sum::<f64>()/(m0_array.len() as f64);
     let k_mean: f64 = k_array.iter().sum::<f64>()/(k_array.len() as f64);
     let v0_mean: f64 = v0_array.iter().sum::<f64>()/(v0_array.len() as f64);
-    let t0_mean: f64 = t0_array.iter().sum::<f64>()/(t0_array.len() as f64);
+    let t0_mean: f64 = t0_stat_array.iter().sum::<f64>()/(t0_array.len() as f64);
     let log_asini_mean: f64 = log_asini_array.iter().sum::<f64>()/(log_asini_array.len() as f64);
     let log_f_m_mean: f64 = log_f_m_array.iter().sum::<f64>()/(log_f_m_array.len() as f64);
 
     let p_std: f64 = (p_array.iter().map(|p| (p-p_mean).powf(2.0)).sum::<f64>()/(p_array.len() as f64)).sqrt();
     let e_std: f64 = (e_array.iter().map(|e| (e-e_mean).powf(2.0)).sum::<f64>()/(e_array.len() as f64)).sqrt();
-    let w_std: f64 = (w_array.iter().map(|w| (w-w_mean).powf(2.0)).sum::<f64>()/(w_array.len() as f64)).sqrt();
-    let m0_std: f64 = (m0_array.iter().map(|m0| (m0-m0_mean).powf(2.0)).sum::<f64>()/(m0_array.len() as f64)).sqrt();
+    let w_std: f64 = (w_stat_array.iter().map(|w| (w-w_mean).powf(2.0)).sum::<f64>()/(w_array.len() as f64)).sqrt();
+    let m0_std: f64 = (m0_stat_array.iter().map(|m0| (m0-m0_mean).powf(2.0)).sum::<f64>()/(m0_array.len() as f64)).sqrt();
     let k_std: f64 = (k_array.iter().map(|k| (k-k_mean).powf(2.0)).sum::<f64>()/(k_array.len() as f64)).sqrt();
     let v0_std: f64 = (v0_array.iter().map(|v0| (v0-v0_mean).powf(2.0)).sum::<f64>()/(v0_array.len() as f64)).sqrt();
-    let t0_std: f64 = (t0_array.iter().map(|t0| (t0-t0_mean).powf(2.0)).sum::<f64>()/(t0_array.len() as f64)).sqrt();
+    let t0_std: f64 = (t0_stat_array.iter().map(|t0| (t0-t0_mean).powf(2.0)).sum::<f64>()/(t0_array.len() as f64)).sqrt();
     let log_asini_std: f64 = (log_asini_array.iter().map(|log_asini| (log_asini-log_asini_mean).powf(2.0)).sum::<f64>()/(log_asini_array.len() as f64)).sqrt();
     let log_f_m_std: f64 = (log_f_m_array.iter().map(|log_f_m| (log_f_m-log_f_m_mean).powf(2.0)).sum::<f64>()/(log_f_m_array.len() as f64)).sqrt();
 
@@ -2868,7 +2894,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
     let t0: f64 = tref - orbit_param[0]*orbit_param[3]/(2.0*PI);
     let t0_err: f64 = t0_sigf(orbit_param[0],uncertainties[0],orbit_param[3],uncertainties[3]);
 
-    let asini: f64 = asini_coeff*(orbit_param[0]*orbit_param[4])/(2.0*PI)*(1.0-orbit_param[1]).sqrt() / AU_CGS;
+    let asini: f64 = asini_coeff*(orbit_param[0]*orbit_param[4])/(2.0*PI)*(1.0-orbit_param[1].powf(2.0)).sqrt() / AU_CGS;
     let log_asini: f64 = asini.log10();
     let log_asini_err: f64 = asini_sigf(orbit_param[0],uncertainties[0],orbit_param[1],uncertainties[1],orbit_param[4],uncertainties[4])/asini/10.0_f64.ln();
 
@@ -3028,6 +3054,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
     result.insert(String::from("drvm"), round_f64(drvm, decimals).to_string());
     result.insert(String::from("mpg"), round_f64(mpg, decimals).to_string());
     result.insert(String::from("neg_eig_vals"), nevs.to_string());
+    result.insert(String::from("tref"), round_f64(tref, decimals).to_string());
     result.insert(String::from("P"), round_f64(orbit_param[0], decimals).to_string());
     result.insert(String::from("P_err"), round_f64(uncertainties[0], decimals).to_string());
     result.insert(String::from("P_mean"), round_f64(mh[0], decimals).to_string());
