@@ -45,11 +45,11 @@
 | w_l | Lower bound for argument of periastron posterior confidence level. |
 | w_u | Upper bound for argument of periastron posterior confidence level. |
 | M0 | Best-fit periastron phase. |
-| M0_err | Hessian uncertainty for periastron phase. |
-| M0_mean | Mean of periastron phase posterior. |
-| M0_std | Standard deviation of periastron phase posterior. |
-| M0_l | Lower bound for periastron phase posterior confidence level. |
-| M0_u | Upper bound for periastron phase posterior confidence level. |
+| M0_err | Hessian uncertainty for mean anomaly at reference time. |
+| M0_mean | Mean of mean anomaly at reference time posterior. |
+| M0_std | Standard deviation of mean anomaly at reference time posterior. |
+| M0_l | Lower bound for mean anomaly at reference time posterior confidence level. |
+| M0_u | Upper bound for mean anomaly at reference time posterior confidence level. |
 | K | Best-fit semi-amplitude. |
 | K_err | Hessian uncertainty for semi-amplitude. |
 | K_mean | Mean of semi-amplitude posterior. |
