@@ -1979,39 +1979,40 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
         log_asini_array[i] = orbit_samples_vec[i][7];
         log_f_m_array[i] = orbit_samples_vec[i][8];
     }
-    p_array.sort_by(|a, b| a.total_cmp(b));
-    e_array.sort_by(|a, b| a.total_cmp(b));
-    w_array.sort_by(|a, b| a.total_cmp(b));
-    m0_array.sort_by(|a, b| a.total_cmp(b));
-    k_array.sort_by(|a, b| a.total_cmp(b));
-    v0_array.sort_by(|a, b| a.total_cmp(b));
-    t0_array.sort_by(|a, b| a.total_cmp(b));
-    log_asini_array.sort_by(|a, b| a.total_cmp(b));
-    log_f_m_array.sort_by(|a, b| a.total_cmp(b));
 
     let mut w_stat_array = w_array.clone();
     let mut m0_stat_array = m0_array.clone();
     let mut t0_stat_array = m0_array.clone();
 
     for n in 0..n_orbit_samples {
-        if w_stat_array[n] < best_orbit_param[2] - 180.0 {
-            w_stat_array[n] += 360.0;
+        if w_stat_array[n] < best_orbit_param[2] - PI {
+            w_stat_array[n] += 2.0*PI;
         }
 
-        else if w_stat_array[n] > best_orbit_param[2] + 180.0 {
-            w_stat_array[n] -= 360.0;
+        else if w_stat_array[n] > best_orbit_param[2] + PI {
+            w_stat_array[n] -= 2.0*PI;
         }
 
-        if m0_stat_array[n] < best_orbit_param[3] - 180.0 {
-            m0_stat_array[n] += 360.0;
+        if m0_stat_array[n] < best_orbit_param[3] - PI {
+            m0_stat_array[n] += 2.0*PI;
         }
 
-        else if m0_stat_array[n] > best_orbit_param[3] + 180.0 {
-            m0_stat_array[n] -= 360.0;
+        else if m0_stat_array[n] > best_orbit_param[3] + PI {
+            m0_stat_array[n] -= 2.0*PI;
         }
 
         t0_stat_array[n] = tref - p_array[n]*m0_stat_array[n]/(2.0*PI);
     }
+
+    p_array.sort_by(|a, b| a.total_cmp(b));
+    e_array.sort_by(|a, b| a.total_cmp(b));
+    w_stat_array.sort_by(|a, b| a.total_cmp(b));
+    m0_stat_array.sort_by(|a, b| a.total_cmp(b));
+    k_array.sort_by(|a, b| a.total_cmp(b));
+    v0_array.sort_by(|a, b| a.total_cmp(b));
+    t0_stat_array.sort_by(|a, b| a.total_cmp(b));
+    log_asini_array.sort_by(|a, b| a.total_cmp(b));
+    log_f_m_array.sort_by(|a, b| a.total_cmp(b));
 
     let p_mean: f64 = p_array.iter().sum::<f64>()/(p_array.len() as f64);
     let e_mean: f64 = e_array.iter().sum::<f64>()/(e_array.len() as f64);
@@ -2036,9 +2037,9 @@ fn metropolis_hastings(time: &Array1<f64>, rv: &Array1<f64>, weights: &Array1<f6
     let (index_l, index_u): (usize, usize) = ((((1.0-confidence_level)/2.0*(n_orbit_samples as f64)).round() as usize), (((n_orbit_samples as f64) - ((1.0-confidence_level)/2.0*(n_orbit_samples as f64)).round()) as usize));
 
     (best_orbit_param, score, [p_mean, p_std, p_array[index_l], p_array[index_u], e_mean, e_std, e_array[index_l], e_array[index_u],
-    w_mean, w_std, w_array[index_l], w_array[index_u], m0_mean, m0_std, m0_array[index_l], m0_array[index_u],
+    w_mean, w_std, w_stat_array[index_l], w_stat_array[index_u], m0_mean, m0_std, m0_stat_array[index_l], m0_stat_array[index_u],
     k_mean, k_std, k_array[index_l], k_array[index_u], v0_mean, v0_std, v0_array[index_l], v0_array[index_u],
-    t0_mean, t0_std, t0_array[index_l], t0_array[index_u],
+    t0_mean, t0_std, t0_stat_array[index_l], t0_stat_array[index_u],
     log_asini_mean, log_asini_std, log_asini_array[index_l], log_asini_array[index_u],
     log_f_m_mean, log_f_m_std, log_f_m_array[index_l], log_f_m_array[index_u]])
 }
@@ -3340,19 +3341,19 @@ fn main() {
         Arg::new("fix_M0")
         .value_parser(value_parser!(f64))
         .long("fix_M0")
-        .help("Constrains periastron phase to given radian value.")
+        .help("Constrains mean anomaly at reference time to given radian value.")
     )
     .arg(
         Arg::new("min_M0")
         .value_parser(value_parser!(f64))
         .long("min_M0")
-        .help("Set minimum periastron phase allowed in radians.")
+        .help("Set minimum mean anomaly at reference time allowed in radians.")
     )
     .arg(
         Arg::new("max_M0")
         .value_parser(value_parser!(f64))
         .long("max_M0")
-        .help("Set maximum periastron phase allowed in radians.")
+        .help("Set maximum mean anomaly at reference time allowed in radians.")
     )
     .arg(
         Arg::new("generalized_lomb_scargle_minimum_observations")
