@@ -3208,7 +3208,7 @@ fn main() {
     .arg(
         Arg::new("random_seed")
         .value_parser(value_parser!(u64))
-        .visible_alias("r")
+        .short('r')
         .long("random_seed")
         .default_value("42")
         .help("Random seed for reproducing orbit fits.")
