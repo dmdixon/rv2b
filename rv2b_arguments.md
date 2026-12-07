@@ -21,7 +21,7 @@
 | --exposure_time_minutes | --expt_min | | Time cost for completing an observation and starting a new one in minutes. | 10 |
 | --pseudo_nyquist_limit | --ps_nyq_lim | | Limit minimum orbital period by pseudo-Nyquist limit. | true | Minimum time spacing is used to define pseudo-Nyquist limit. |
 | --baseline_limit | --base_lim | | Limit maximum orbital period by observational baseline. | true | | 
-| --decimals | --dec | | Decimal places used for floating-point numbers. | 5 | |
+| --decimals | --dec | | Decimal places used for reporting floating-point numbers. | 8 | |
 | --tolerance | --tol | | Convergence tolerance in units of f64 machine precision. | 100 | 
 | --fix_P | | | Constrains period to given value. | | |
 |--min_P | | | Set minimum period allowed. | | If fix_P is set, this value is ignored. |
@@ -38,7 +38,7 @@
 | --generalized_lomb_scargle_minimum_observations | --gls_min_obs | | Minimum number of observations needed to run periodogram. | 4 |
 | --generalized_lomb_scargle_frequencies | --gls_freqs | | Number of periodogram trial frequencies. | 1,000,000 | 
 | --generalized_lomb_scargle_trust_power | --gls_tp | | Lowest normalized peak power needed to constrain Genetic Algorithm. | 0.50 |
-| --generalized_lomb_scargle_trust_logfap | --gls_tlogfap | | Highest log false-alarm probability for acceptable periodogram period. | -4.0 |
+| --generalized_lomb_scargle_trust_logfap | --gls_tlogfap | | Highest log false-alarm probability for acceptable periodogram period. | -3.0 |
 | --halleys_maximum_iterations | --hall_max_iter | | Maximum number of iterations allowed for Halley's method. | 20 |
 | --genetic_algorithm_population | | -p | Number of orbital samples per Genetic Algorithm generation. | 10,000 |
 | --genetic_algorithm_minimum_generation | | -g | Minimum number of Genetic Algorithm generations. | 100 |
