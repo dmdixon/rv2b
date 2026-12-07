@@ -32,9 +32,9 @@
 | --fix_w | | | Constrains periastron phase to given radian value. | | |
 |--min_w | | | Set minimum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored.|
 |--max_w | | | Set maximum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored. |
-| --fix_M0 | | | Constrains periastron phase to given radian value. | | |
-|--min_M0 | | | Set minimum periastron phase allowed in radians. | | If fix_M0 is set, this value is ignored. |
-|--max_M0 | | | Set maximum periastron phase allowed in radians. | | If fix_M0 is set, this value is ignored. |
+| --fix_M0 | | | Constrains mean_anomaly at reference time given radian value. | | |
+|--min_M0 | | | Set mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
+|--max_M0 | | | Set mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
 | --generalized_lomb_scargle_minimum_observations | --gls_min_obs | | Minimum number of observations needed to run periodogram. | 4 |
 | --generalized_lomb_scargle_frequencies | --gls_freqs | | Number of periodogram trial frequencies. | 1,000,000 | 
 | --generalized_lomb_scargle_trust_power | --gls_tp | | Lowest normalized peak power needed to constrain Genetic Algorithm. | 0.50 |
@@ -50,7 +50,7 @@
 | --genetic_algorithm_elitism_fraction | --elite_frac | | Elitism fraction for parent selection. | 0.01 | |
 | --levenberg_marquardt_damping_factor | --damp_fact  | | Damping factor for Levenberg-Marquardt algorithm. | 0.01 | |
 | --levenberg_marquardt_maximum_iterations | --lm_max_iter  | | Maximum number of iterations allowed for Levenberg-Marquardt algorithm. | 100 | |
-| --hooke_jeeves_shrink_fraction | --shrk_fact  | | Shriking fraction between Hooke-Jeeves exploratory and pattern moves. | 0.95 | |
+| --hooke_jeeves_shrink_fraction | --shrk_fract  | | Shriking fraction between Hooke-Jeeves exploratory and pattern moves. | 0.95 | |
 | --hooke_jeeves_maximum_iterations | --hj_max_iter | | Maximum number of iterations allowed for Hooke-Jeeves exploratory moves. | 10,000 | |
 | --metropolis_hastings_chains | --chns | | Number of sampling chains used in Metropolis-Hastings algorithm. | 100 | Set to 0 to turn off posterior sampling. |
 | --metropolis_hastings_chain_burn_in | --bi | | Number of burn-in samples used in Metropolis-Hastings algorithm. | 1000 | |
