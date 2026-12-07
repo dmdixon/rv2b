@@ -24,37 +24,37 @@
 | --decimals | --dec | | Decimal places used for reporting floating-point numbers. | 8 | |
 | --tolerance | --tol | | Convergence tolerance in units of f64 machine precision. | 100 | 
 | --fix_P | | | Constrains period to given value. | | |
-|--min_P | | | Set minimum period allowed. | | If fix_P is set, this value is ignored. |
-|--max_P | | | Set maximum period allowed. | | If fix_P is set, this value is ignored. |
+|--min_P | | | Set minimum period allowed. | 0.1 | If fix_P is set, this value is ignored. |
+|--max_P | | | Set maximum period allowed. |10000.0 | If fix_P is set, this value is ignored. |
 | --fix_e | | | Constrains eccentricity to given value. | | |
 |--min_e | | | Set minimum eccentricity allowed. | | If fix_e is set, this value is ignored. |
 |--max_e | | | Set maximum eccentricity allowed. | | If fix_e is set, this value is ignored. |
-| --fix_w | | | Constrains periastron phase to given radian value. | | |
+| --fix_w | | | Constrains argument of periastron to given radian value. | | |
 |--min_w | | | Set minimum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored.|
 |--max_w | | | Set maximum argument of periastron allowed in radians. | | If fix_w is set, this value is ignored. |
 | --fix_M0 | | | Constrains mean_anomaly at reference time given radian value. | | |
-|--min_M0 | | | Set mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
-|--max_M0 | | | Set mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
+|--min_M0 | | | Set minimum mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
+|--max_M0 | | | Set maximum mean anomaly at reference time allowed in radians. | | If fix_M0 is set, this value is ignored. |
 | --generalized_lomb_scargle_minimum_observations | --gls_min_obs | | Minimum number of observations needed to run periodogram. | 4 |
 | --generalized_lomb_scargle_frequencies | --gls_freqs | | Number of periodogram trial frequencies. | 1,000,000 | 
 | --generalized_lomb_scargle_trust_power | --gls_tp | | Lowest normalized peak power needed to constrain Genetic Algorithm. | 0.50 |
 | --generalized_lomb_scargle_trust_logfap | --gls_tlogfap | | Highest log false-alarm probability for acceptable periodogram period. | -3.0 |
 | --halleys_maximum_iterations | --hall_max_iter | | Maximum number of iterations allowed for Halley's method. | 20 |
-| --genetic_algorithm_population | | -p | Number of orbital samples per Genetic Algorithm generation. | 10,000 |
-| --genetic_algorithm_minimum_generation | | -g | Minimum number of Genetic Algorithm generations. | 100 |
-| --genetic_algorithm_maximum_generation | | -G | Maximum number of Genetic Algorithm generations. | 1,000 |
+| --genetic_algorithm_population | | -p | Number of orbital samples per Genetic Algorithm generation. | 10000 |
+| --genetic_algorithm_minimum_generations | | -g | Minimum number of Genetic Algorithm generations. | 100 |
+| --genetic_algorithm_maximum_generations | | -G | Maximum number of Genetic Algorithm generations. | 1000 |
 | --genetic_algorithm_min_sbx_distribution_index | --min_sbx_di  | | SBX crossover minimum distribution index. | 1.0 | SBX distribution indices are initialized with this value. |
 | --genetic_algorithm_max_sbx_distribution_index | --max_sbx_di  | | SBX crossover maximum distribution index. | 10.0 | Self-adaptation turns off if this value equals min value. |
-| --genetic_algorithm_self_adaptive_factor | --sbx_saf  | | SBX self-adaptive factor. | 1.05 | Self-adaptation turns off if this value equals 1.0. | 
+| --genetic_algorithm_sbx_self_adaptive_factor | --sbx_saf  | | SBX self-adaptive factor. | 1.05 | Self-adaptation turns off if this value equals 1.0. | 
 | --genetic_algorithm_mutation_probability | --mut_prob  | | Mutation probability of crossover child. | 0.01 | |
 | --genetic_algorithm_elitism_fraction | --elite_frac | | Elitism fraction for parent selection. | 0.01 | |
 | --levenberg_marquardt_damping_factor | --damp_fact  | | Damping factor for Levenberg-Marquardt algorithm. | 0.01 | |
 | --levenberg_marquardt_maximum_iterations | --lm_max_iter  | | Maximum number of iterations allowed for Levenberg-Marquardt algorithm. | 100 | |
 | --hooke_jeeves_shrink_fraction | --shrk_fract  | | Shriking fraction between Hooke-Jeeves exploratory and pattern moves. | 0.95 | |
-| --hooke_jeeves_maximum_iterations | --hj_max_iter | | Maximum number of iterations allowed for Hooke-Jeeves exploratory moves. | 10,000 | |
+| --hooke_jeeves_maximum_iterations | --hj_max_iter | | Maximum number of iterations allowed for Hooke-Jeeves exploratory moves. | 10000 | |
 | --metropolis_hastings_chains | --chns | | Number of sampling chains used in Metropolis-Hastings algorithm. | 100 | Set to 0 to turn off posterior sampling. |
 | --metropolis_hastings_chain_burn_in | --bi | | Number of burn-in samples used in Metropolis-Hastings algorithm. | 1000 | |
-| --metropolis_hastings_chain_samples | --chn_smpls | | Number of samples after burn-in for each chain used in Metropolis-Hastings algorithm. | 10,000 | Set to 0 to turn off posterior sampling. |
+| --metropolis_hastings_chain_samples | --chn_smpls | | Number of samples after burn-in for each chain used in Metropolis-Hastings algorithm. | 10000 | Set to 0 to turn off posterior sampling. |
 | --metropolis_hastings_confidence_level | --conf_lvl | | Confidence level reported for Metropolis-Hastings algorithm. | 0.95 | |
 | --time_unit | --t_un | | Time unit of data. | days | Accepts days or years. |
 | --radial_velocity_unit | --rv_un | | Radial velocity unit of data. | km/s | Accepts km/s or m/s.
