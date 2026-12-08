@@ -3277,7 +3277,7 @@ fn main() {
         .visible_alias("dec")
         .long("decimals")
         .default_value("8")
-        .help("Decimal places used for floating-point numbers.")
+        .help("Decimal places used for floating-point number precision.")
     )
     .arg(
         Arg::new("tolerance")
