@@ -2940,7 +2940,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
        (rv_res[rv_res_indices[nobs/2 - 1]] + rv_res[rv_res_indices[nobs/2]])/2.0
     }
     else {
-        rv_res[indices[((nobs as f64)/2.0).floor() as usize]]
+        rv_res[rv_res_indices[((nobs as f64)/2.0).floor() as usize]]
     };
 
     let rv_res_mean: f64 = rv_res.sum()/(nobs as f64);
