@@ -21,7 +21,7 @@
 | --exposure_time_minutes | --expt_min | | Time cost for completing an observation and starting a new one in minutes. | 10 |
 | --pseudo_nyquist_limit | --ps_nyq_lim | | Limit minimum orbital period by pseudo-Nyquist limit. | true | Minimum time spacing is used to define pseudo-Nyquist limit. |
 | --baseline_limit | --base_lim | | Limit maximum orbital period by observational baseline. | true | | 
-| --decimals | --dec | | Decimal places used for reporting floating-point numbers. | 8 | |
+| --decimals | --dec | | Decimal places used for floating-point number precision. | 8 | |
 | --tolerance | --tol | | Convergence tolerance in units of f64 machine precision. | 100 | 
 | --fix_P | | | Constrains period to given value. | | |
 |--min_P | | | Set minimum period allowed. | 0.1 | If fix_P is set, this value is ignored. |
