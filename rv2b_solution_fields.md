@@ -7,6 +7,7 @@
 | filename | Name of file containing radial velocity data. | 
 | filepath | Full filepath for the file containing radial velocity data. |
 | rundate | Calendar day on which the orbit solution was evaluated. |
+| random_seed | Random seed used for orbit solution. |
 | runtime | Runtime in seconds for evaluating the orbit solution. |
 | nobs | Number of radial velocity observations in the radial velocity data file. | 
 | dof | Degrees of freedom (N - P). |
