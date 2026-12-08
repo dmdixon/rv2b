@@ -2208,8 +2208,9 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     let rv_filename: String = result["filename"].clone();
     let nobs: String = result["nobs"].clone();
     let ncycles: String = result["ncycles"].clone();
+    let random_seed: String = result["random_seed"].clone();
 
-    let title: String = rv_filename + " (" + nobs.as_str()+ " Epochs; " + ncycles.as_str() + " Cycles) ["+rundate_string.as_str()+"]";
+    let title: String = rv_filename + " (" + nobs.as_str()+ " Epochs; " + ncycles.as_str() + " Cycles) ["+rundate_string.as_str()+"; Seed: "+random_seed.as_str()+"]";
 
     let rv_filename_split: Vec<&str> = result["filename"].split('.').collect();
 
@@ -3041,6 +3042,7 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
     result.insert(String::from("filename"), rv_filename_strip.clone());
     result.insert(String::from("filepath"), rv_filepath);
     result.insert(String::from("rundate"), rundate_string.clone());
+    result.insert(String::from("random_seed"), random_seed.to_string());
     result.insert(String::from("runtime"), runtime.to_string());
     result.insert(String::from("nobs"), nobs.to_string());
     result.insert(String::from("dof"), dof.to_string());
