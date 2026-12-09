@@ -2965,8 +2965,8 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
 
     let mut kmod_pen = 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
     
-    if kmod_pen < 1.0 {
-        kmod_pen = 1.0;
+    if kmod_pen < 0.0 {
+        kmod_pen = 0.0;
     }
 
     let mut rv_aicc = f64::NAN;
