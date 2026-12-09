@@ -2156,8 +2156,8 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     let sw_logp: String = result["sw_logp"].clone();
     let dw_c: String = result["dw_C"].clone();
     let accel_snr: String = result["accel_snr"].clone();    
-    let del_aicc: String = result["del_aicc"].clone();
-    let del_bic: String = result["del_bic"].clone();
+    let aicc_lin_kep: String = result["aicc_lin_kep"].clone();
+    let bic_lin_kep: String = result["bic_lin_kep"].clone();
 
     let runtime: String = result["runtime"].clone();
     let population: String = result["population"].clone();
@@ -2501,7 +2501,7 @@ fn plot_rv_curve(time: &Array1<f64>, rv_o: &Array1<f64>, rv_err_o: &Array1<f64>,
     row_height += gap;
 
     root.draw(&Text::new(
-        "\u{0394}aicc = ".to_string()+del_aicc.as_str()+" & \u{0394}bic = "+del_bic.as_str(),
+        "\u{0394}aicc_lin_kep = ".to_string()+aicc_lin_kep.as_str()+" & \u{0394}bic_lin_kep = "+bic_lin_kep.as_str(),
         (1010, row_height),
         ("sans-serif", 10).into_font().color(&BLACK),
     )).unwrap();
@@ -2965,9 +2965,9 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
 
     let mut rv_aicc = f64::NAN;
     if dof >= 3 {
-        rv_aicc = 2.0*kf - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*kf*(kf + 1.0)/((dof as f64) - 2.0);
+        rv_aicc = 2.0*kf - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*kf*(kf + 1.0)/((dof as f64) - 2.0) + 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
     }   
-    let rv_bic: f64 = kf*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &model_rv, &weights);
+    let rv_bic: f64 = kf*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
     
     let accel_lin: [f64;2] = lin_params(&time,&rv_res,&weights); 
     let accel_res: Array1<f64> = rv_res.clone() - (accel_lin[0]*time.clone() + accel_lin[1]);
@@ -3130,8 +3130,8 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
     result.insert(String::from("sw_logp"), round_f64(sw_logp, decimals).to_string());
     result.insert(String::from("dw_C"), round_f64(dw_c, decimals).to_string());
     result.insert(String::from("accel_snr"), round_f64(accel_snr, decimals).to_string());
-    result.insert(String::from("del_aicc"), round_f64(lin_aicc-rv_aicc, decimals).to_string());
-    result.insert(String::from("del_bic"), round_f64(lin_bic-rv_bic, decimals).to_string());
+    result.insert(String::from("aicc_lin_kep"), round_f64(lin_aicc-rv_aicc, decimals).to_string());
+    result.insert(String::from("bic_lin_kep"), round_f64(lin_bic-rv_bic, decimals).to_string());
 
     if export_p {
         let gls: bool = (gls_power >= gls_trust_power) && (gls_logfap <= gls_trust_logfap) && ((time[nobs-1] - time[0]) >= 1.25*gls_period);
