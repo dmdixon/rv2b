@@ -2963,11 +2963,17 @@ fn exec(rv_filename: &str, cli: &ArgMatches) -> Result<IndexMap<String, String>,
     let lin_aicc: f64 = 6.0 - 2.0*lnlikelihood(&rv, &rv_lin_model, &weights) + 24.0/((nobs as f64) - 4.0);
     let lin_bic: f64 = 3.0*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &rv_lin_model, &weights);
 
+    let mut kmod_pen = 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
+    
+    if kmod_pen < 1.0 {
+        kmod_pen = 1.0;
+    }
+
     let mut rv_aicc = f64::NAN;
     if dof >= 3 {
-        rv_aicc = 2.0*kf - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*kf*(kf + 1.0)/((dof as f64) - 2.0) + 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
+        rv_aicc = 2.0*kf - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*kf*(kf + 1.0)/((dof as f64) - 2.0) + kmod_pen;
     }   
-    let rv_bic: f64 = kf*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &model_rv, &weights) + 2.0*((time[time.len()-1]-time[0])*(1.0/bounds[0].0 - 1.0/bounds[0].1)).ln();
+    let rv_bic: f64 = kf*(nobs as f64).ln() - 2.0*lnlikelihood(&rv, &model_rv, &weights) + kmod_pen;
     
     let accel_lin: [f64;2] = lin_params(&time,&rv_res,&weights); 
     let accel_res: Array1<f64> = rv_res.clone() - (accel_lin[0]*time.clone() + accel_lin[1]);
